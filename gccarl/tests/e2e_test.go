@@ -36,12 +36,11 @@ func TestPrograms(t *testing.T) {
 			continue
 		}
 
-		if name != "pointer_add.c" {
+		if name != "pointer_cast.c" {
 			continue
 		}
 
 		t.Run(name, func(t *testing.T) {
-
 			runTest(t, "./testdata/"+name)
 		})
 	}

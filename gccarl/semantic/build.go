@@ -1126,14 +1126,14 @@ func (b *builder) fromOperatorExp(compExpr *cparser.CompExpr_CompExprOption) (*E
 
 		// pointer arithmetic
 		rightExpr = &Expr{
-			Type: rightExpr.Type,
+			Type: int64Type(),
 			Numeric: &NumericOpExpr{
 				Left: rightExpr,
 				Op:   NumOpMultiply,
 				Right: &Expr{
-					Type: int32Type(),
+					Type: int64Type(),
 					Literal: &Literal{
-						Int32: int32(leftExpr.Type.SubType.Size()), // todo potential errors
+						Int64: int64(leftExpr.Type.SubType.Size()), // todo potential errors
 					},
 				},
 			},
@@ -1202,6 +1202,10 @@ func (b *builder) toSizeOf(s *cparser.ParameterisedType) (*Expr, error) {
 
 func int32Type() Type {
 	return Type{Kind: KindPrimitive, Prim: PrimInt32}
+}
+
+func int64Type() Type {
+	return Type{Kind: KindPrimitive, Prim: PrimInt64}
 }
 
 func boolType() Type {

@@ -34,6 +34,8 @@ func (p PrimitiveType) Size() Size {
 	switch p {
 	case PrimInt32, PrimUInt32:
 		return 4
+	case PrimInt64:
+		return 8
 	case PrimChar:
 		return 1
 	case PrimBool:
@@ -370,6 +372,7 @@ type Cast struct {
 
 type Literal struct {
 	Int32 int32
+	Int64 int64
 	Char  byte
 }
 

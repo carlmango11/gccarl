@@ -323,10 +323,15 @@ func (c *Compiler) compileExpr(instrs *Instrs, e *semantic.Expr) (Location, erro
 			case semantic.PrimInt32:
 				instrs.movInt32ToReg(e.Literal.Int32, RegA)
 				return regLocation(RegA), nil
+			case semantic.PrimInt64:
+				instrs.movInt64ToReg(e.Literal.Int64, RegA)
+				return regLocation(RegA), nil
 			case semantic.PrimChar:
 				instrs.movByteToReg(e.Literal.Char, RegA)
 				return regLocation(RegA), nil // todo return lit
 			}
+		default:
+			panic("invalid type")
 		}
 	case e.Deref != nil:
 		return c.compileDeref(instrs, e.Deref)
@@ -514,22 +519,39 @@ func (c *Compiler) compileCompare(instrs *Instrs, e *semantic.CompareOpExpr) (Lo
 	}, nil
 }
 
-func (c *Compiler) compileNumeric(instrs *Instrs, n *semantic.NumericOpExpr) (Location, error) {
-	leftLoc, err := c.compileExpr(instrs, n.Left)
-	if err != nil {
-		return Location{}, err
+func (c *Compiler) movToStack(instrs *Instrs, s semantic.Size, from Location) Offset {
+	switch from.Type {
+	case LTOffset:
+		return from.Offset
+	case LTRegister:
+		offset := c.locals.Add(s)
+		instrs.movFromReg(s, from.Register, offset)
+		return offset
+	default:
+		panic("unknown location type")
 	}
+}
 
-	const leftReg = RegDI
-
-	result := leftReg
-
-	instrs.movLocToReg(n.Left.Type.Size(), leftLoc, leftReg)
+func (c *Compiler) compileNumeric(instrs *Instrs, n *semantic.NumericOpExpr) (Location, error) {
+	instrs.addComment("start numeric expr")
 
 	rightLoc, err := c.compileExpr(instrs, n.Right)
 	if err != nil {
 		return Location{}, err
 	}
+
+	rightOffset := c.movToStack(instrs, n.Right.Type.Size(), rightLoc)
+	rightLoc = offsetLoc(rightOffset)
+
+	leftLoc, err := c.compileExpr(instrs, n.Left)
+	if err != nil {
+		return Location{}, err
+	}
+
+	const leftReg = RegA
+	instrs.movLocToReg(n.Right.Type.Size(), leftLoc, leftReg)
+
+	result := leftReg
 
 	switch n.Op {
 	case semantic.NumOpAdd:
@@ -550,6 +572,8 @@ func (c *Compiler) compileNumeric(instrs *Instrs, n *semantic.NumericOpExpr) (Lo
 	default:
 		panic("missing op")
 	}
+
+	instrs.addComment("end numeric expr")
 
 	return Location{
 		Type:     LTRegister,
