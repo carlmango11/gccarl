@@ -73,16 +73,19 @@ expr:
 sub-expr:
     value:value
     variable:sub-variable-access inner-sub-variable-access*
-    sizeof:SIZEOF LPAREN parameterised-type RPAREN
+    sizeof:SIZEOF LPAREN sizeof-args RPAREN
     parens:LPAREN expr RPAREN
     deref:ASTERISKS expr
     address-of:AMPERSAND expr
     func-call:IDEN LPAREN params? RPAREN
     cast:LPAREN parameterised-type RPAREN expr
 
+sizeof-args:
+    pt:parameterised-type
+    expr:expr
+
 parameterised-type:
     type-arg:type type-args
-    expr:expr
 
 type-args:
     pointer:ASTERISKS type-args
@@ -155,3 +158,4 @@ type:
     custom:IDEN
     struct:STRUCT IDEN?
     const:CONST type
+    long:LONG INT_TYPE

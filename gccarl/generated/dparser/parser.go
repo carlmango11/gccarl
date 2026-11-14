@@ -2,6 +2,7 @@
 package dparser
 
 import (
+	"encoding/json"
 	"fmt"
 	"github.com/carlmango11/gccarl/gccarl/tokens"
 	"io"
@@ -83,20 +84,29 @@ func Parse(reader tokens.Reader) (*Main, error) {
 		}
 		p.tokens = append(p.tokens, token)
 	}
-	var tree *Main
+	var trees []*Main
 	for _, match := range p.parseMain(0) {
 		if match.end != len(p.tokens) {
 			p.expect(match.end, "end of input")
 			continue
 		}
-		if tree != nil {
-			return nil, fmt.Errorf("ambiguous input: multiple complete parses")
+
+		trees = append(trees, match.value)
+	}
+
+	if len(trees) > 1 {
+		alternatives, err := json.MarshalIndent(trees, "", "  ")
+		if err != nil {
+			return nil, fmt.Errorf("ambiguous input: multiple complete parses; cannot format alternatives: %w", err)
 		}
-		tree = match.value
+
+		return nil, fmt.Errorf("ambiguous input: multiple complete parses\n%s", alternatives)
 	}
-	if tree != nil {
-		return tree, nil
+
+	if len(trees) == 1 {
+		return trees[0], nil
 	}
+
 	expected := make([]string, 0, len(p.expected))
 	for name := range p.expected {
 		expected = append(expected, name)

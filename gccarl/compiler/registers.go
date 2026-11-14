@@ -1,6 +1,10 @@
 package compiler
 
-import "github.com/carlmango11/gccarl/gccarl/semantic"
+import (
+	"fmt"
+
+	"github.com/carlmango11/gccarl/gccarl/semantic"
+)
 
 type Register int
 
@@ -17,7 +21,7 @@ const (
 func (r Register) Raw(s semantic.Size) RawReg {
 	raw, ok := sizedReg[r][s]
 	if !ok {
-		panic("unknown register type")
+		panic(fmt.Sprintf("unknown register type: %v %v", r, s))
 	}
 
 	return raw
@@ -58,6 +62,7 @@ var sizedReg = map[Register]map[semantic.Size]RawReg{
 	},
 	RegB: {
 		4: RawEBX,
+		8: RawRBX,
 	},
 	RegR10: {
 		1: RawR10B,

@@ -73,7 +73,7 @@ func main() {
 											Prim: semantic.PrimInt32,
 										},
 										Literal: &semantic.Literal{
-											Int32: 1,
+											Int: 1,
 										},
 									},
 									{
@@ -92,7 +92,7 @@ func main() {
 											Prim: semantic.PrimInt32,
 										},
 										Literal: &semantic.Literal{
-											Int32: 2,
+											Int: 2,
 										},
 									},
 								},

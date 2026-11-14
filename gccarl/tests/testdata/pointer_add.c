@@ -1,7 +1,7 @@
 int main() {
     int x = 4;
     int *p = &x;
-    int addr = (int)p;
+    long int addr = (long int)p;
 
     assert(addr, p);
 

@@ -321,14 +321,16 @@ func (c *Compiler) compileExpr(instrs *Instrs, e *semantic.Expr) (Location, erro
 		case semantic.KindPrimitive:
 			switch e.Type.Prim {
 			case semantic.PrimInt32:
-				instrs.movInt32ToReg(e.Literal.Int32, RegA)
+				instrs.movInt32ToReg(int32(e.Literal.Int), RegA) // todo: implementation specific, just truncate for now
 				return regLocation(RegA), nil
 			case semantic.PrimInt64:
-				instrs.movInt64ToReg(e.Literal.Int64, RegA)
+				instrs.movInt64ToReg(e.Literal.Int, RegA)
 				return regLocation(RegA), nil
 			case semantic.PrimChar:
 				instrs.movByteToReg(e.Literal.Char, RegA)
 				return regLocation(RegA), nil // todo return lit
+			default:
+				panic("invalid prim")
 			}
 		default:
 			panic("invalid type")
@@ -540,7 +542,18 @@ func (c *Compiler) compileNumeric(instrs *Instrs, n *semantic.NumericOpExpr) (Lo
 		return Location{}, err
 	}
 
-	rightOffset := c.movToStack(instrs, n.Right.Type.Size(), rightLoc)
+	rightSize := n.Right.Type.Size()
+
+	// check pointer arith
+	if n.Left.Type.Kind == semantic.KindPointer {
+		instrs.movInt64ToReg(int64(n.Left.Type.SubType.Size()), RegDI)
+		instrs.multiplySigned(n.Left.Type.Size(), RegDI, rightLoc)
+
+		rightLoc = regLocation(RegDI)
+		rightSize = semantic.Size64
+	}
+
+	rightOffset := c.movToStack(instrs, rightSize, rightLoc)
 	rightLoc = offsetLoc(rightOffset)
 
 	leftLoc, err := c.compileExpr(instrs, n.Left)
@@ -549,7 +562,9 @@ func (c *Compiler) compileNumeric(instrs *Instrs, n *semantic.NumericOpExpr) (Lo
 	}
 
 	const leftReg = RegA
-	instrs.movLocToReg(n.Right.Type.Size(), leftLoc, leftReg)
+	instrs.movLocToReg(rightSize, leftLoc, leftReg)
+
+	// todo check right for pointer
 
 	result := leftReg
 

@@ -214,6 +214,8 @@ func astTypeToPrim(typ *cparser.Type) PrimitiveType {
 		return PrimChar
 	case cparser.TypeTypeUnsignedInt:
 		return PrimUInt32
+	case cparser.TypeTypeLong:
+		return PrimInt64
 	default:
 		// custom
 		panic("impl")
@@ -379,7 +381,7 @@ func (b *builder) toExpr(expr *cparser.Expr) (*Expr, error) {
 func (b *builder) fromSubExpr(sub *cparser.SubExpr) (*Expr, error) {
 	switch sub.Type {
 	case cparser.SubExprTypeSizeof:
-		return b.toSizeOf(sub.Sizeof.ParameterisedType)
+		return b.toSizeOf(sub.Sizeof.SizeofArgs)
 	case cparser.SubExprTypeFuncCall:
 		fc, err := b.toFuncCall(sub.FuncCall)
 		if err != nil {
@@ -419,7 +421,7 @@ func (b *builder) fromSubExpr(sub *cparser.SubExpr) (*Expr, error) {
 		}
 
 		return &Expr{
-			Type:  expr.Type,
+			Type:  *expr.Type.SubType,
 			Deref: expr,
 		}, nil
 	case cparser.SubExprTypeVariable:
@@ -444,16 +446,15 @@ func (b *builder) fromSubExpr(sub *cparser.SubExpr) (*Expr, error) {
 				StringID: StringID(len(b.strs)),
 			}, nil
 		case cparser.ValueTypeInt:
-			// TODO other sizes
-			i, err := strconv.Atoi(string(v.Value.Int.NUM))
+			i, err := strconv.ParseInt(string(v.Value.Int.NUM), 10, 64)
 			if err != nil {
 				return nil, err
 			}
 
 			return &Expr{
-				Type: int32Type(),
+				Type: int64Type(),
 				Literal: &Literal{
-					Int32: int32(i),
+					Int: i,
 				},
 			}, nil
 		case cparser.ValueTypeChar:
@@ -503,10 +504,6 @@ func (b *builder) fromSubExpr(sub *cparser.SubExpr) (*Expr, error) {
 
 		return e, nil
 	case cparser.SubExprTypeCast:
-		if sub.Cast.ParameterisedType.Type == cparser.ParameterisedTypeTypeExpr {
-			return nil, fmt.Errorf("cannot cast to expression")
-		}
-
 		raw, err := b.paramTypeToRaw(sub.Cast.ParameterisedType.TypeArg.Type, sub.Cast.ParameterisedType.TypeArg.TypeArgs)
 		if err != nil {
 			return nil, err
@@ -1001,20 +998,20 @@ func (b *builder) fromCompoundExpr(comp *cparser.Expr_CompOption) (*Expr, error)
 			return nil, err
 		}
 
-		return toNumericOp(subExpr, NumOpAdd), nil
+		return toAddSub1Op(subExpr, NumOpAdd), nil
 	case cparser.CompExprTypeDecr:
 		subExpr, err := b.fromSubExpr(comp.CompExpr.Decr.SubExpr)
 		if err != nil {
 			return nil, err
 		}
 
-		return toNumericOp(subExpr, NumOpSub), nil
+		return toAddSub1Op(subExpr, NumOpSub), nil
 	}
 
 	panic("invalid comp expr")
 }
 
-func toNumericOp(subExpr *Expr, op NumericOp) *Expr {
+func toAddSub1Op(subExpr *Expr, op NumericOp) *Expr {
 	// TODO check is int
 	numExpr := &Expr{
 		Type: subExpr.Type,
@@ -1024,7 +1021,7 @@ func toNumericOp(subExpr *Expr, op NumericOp) *Expr {
 			Right: &Expr{
 				Type: subExpr.Type,
 				Literal: &Literal{
-					Int32: 1, // TODO other types
+					Int: 1, // TODO other types
 				},
 			},
 		},
@@ -1039,6 +1036,11 @@ func toNumericOp(subExpr *Expr, op NumericOp) *Expr {
 	}
 }
 
+var assignOperations = map[cparser.OperatorType]bool{
+	cparser.OperatorTypeAssign:     true,
+	cparser.OperatorTypeAdd_equals: true,
+}
+
 func (b *builder) fromOperatorExp(compExpr *cparser.CompExpr_CompExprOption) (*Expr, error) {
 	rightExpr, err := b.toExpr(compExpr.Expr)
 	if err != nil {
@@ -1050,47 +1052,17 @@ func (b *builder) fromOperatorExp(compExpr *cparser.CompExpr_CompExprOption) (*E
 		return nil, err
 	}
 
-	// TODO: split out
-	if compExpr.Operator.Type == cparser.OperatorTypeAssign || compExpr.Operator.Type == cparser.OperatorTypeAdd_equals {
-		if !leftExpr.Writeable() {
-			return nil, fmt.Errorf("cannot assign to expression %v", rightExpr)
-		}
+	if assignOperations[compExpr.Operator.Type] {
+		return b.fromAssignOperatorExpr(leftExpr, rightExpr, compExpr.Operator.Type)
+	}
 
-		if compExpr.Operator.Type == cparser.OperatorTypeAssign {
-			return &Expr{
-				Type: leftExpr.Type,
-				Assign: &Assign{
-					To:   leftExpr,
-					Expr: rightExpr,
-				},
-			}, nil
-		}
-
-		if compExpr.Operator.Type == cparser.OperatorTypeAdd_equals {
-			return &Expr{
-				Type: leftExpr.Type,
-				Assign: &Assign{
-					To: leftExpr,
-					Expr: &Expr{
-						Type: leftExpr.Type,
-						Numeric: &NumericOpExpr{
-							Left:  leftExpr,
-							Op:    NumOpAdd,
-							Right: rightExpr,
-						},
-					},
-				},
-			}, nil
-		}
+	leftExpr, rightExpr, err = checkTypesAndCast(leftExpr, rightExpr, compExpr.Operator.Type)
+	if err != nil {
+		return nil, err
 	}
 
 	op, ok := compareOp[compExpr.Operator.Type]
 	if ok {
-		leftExpr, rightExpr, err = handleCompareOpConversion(leftExpr, rightExpr)
-		if err != nil {
-			return nil, err
-		}
-
 		return &Expr{
 			Type: boolType(),
 			Compare: &CompareOpExpr{
@@ -1110,7 +1082,10 @@ func (b *builder) fromOperatorExp(compExpr *cparser.CompExpr_CompExprOption) (*E
 		return nil, fmt.Errorf("cannot add 2 pointers")
 	}
 
-	numOp := numericalOps[compExpr.Operator.Type]
+	numOp, ok := numericalOps[compExpr.Operator.Type]
+	if !ok {
+		return nil, fmt.Errorf("unknown operator %v", compExpr.Operator.Type)
+	}
 
 	if lp || rp {
 		if rp {
@@ -1120,23 +1095,6 @@ func (b *builder) fromOperatorExp(compExpr *cparser.CompExpr_CompExprOption) (*E
 
 			// add is supported either way so swap them and assume left is the pointer
 			leftExpr, rightExpr = rightExpr, leftExpr
-		}
-
-		// TODO this probably isn't the right place for this
-
-		// pointer arithmetic
-		rightExpr = &Expr{
-			Type: int64Type(),
-			Numeric: &NumericOpExpr{
-				Left: rightExpr,
-				Op:   NumOpMultiply,
-				Right: &Expr{
-					Type: int64Type(),
-					Literal: &Literal{
-						Int64: int64(leftExpr.Type.SubType.Size()), // todo potential errors
-					},
-				},
-			},
 		}
 	}
 
@@ -1177,10 +1135,10 @@ func (b *builder) processDeclaration(d *cparser.Declaration) error {
 	panic("unreachable")
 }
 
-func (b *builder) toSizeOf(s *cparser.ParameterisedType) (*Expr, error) {
+func (b *builder) toSizeOf(s *cparser.SizeofArgs) (*Expr, error) {
 	switch s.Type {
-	case cparser.ParameterisedTypeTypeTypeArg:
-		raw, err := b.paramTypeToRaw(s.TypeArg.Type, s.TypeArg.TypeArgs)
+	case cparser.SizeofArgsTypePt:
+		raw, err := b.paramTypeToRaw(s.Pt.ParameterisedType.TypeArg.Type, s.Pt.ParameterisedType.TypeArg.TypeArgs)
 		if err != nil {
 			return nil, err
 		}
@@ -1191,17 +1149,54 @@ func (b *builder) toSizeOf(s *cparser.ParameterisedType) (*Expr, error) {
 		}
 
 		return &Expr{
-			Type: int32Type(),
+			Type: int64Type(), // TODO should be a size type?
 			Literal: &Literal{
-				Int32: int32(typ.Size()), // todo potential error
+				Int: int64(typ.Size()), // todo potential error
 			},
 		}, nil
 	}
 	panic("impl")
 }
 
-func int32Type() Type {
-	return Type{Kind: KindPrimitive, Prim: PrimInt32}
+func (b *builder) fromAssignOperatorExpr(leftExpr *Expr, rightExpr *Expr, operatorType cparser.OperatorType) (*Expr, error) {
+	if !leftExpr.Writeable() {
+		return nil, fmt.Errorf("cannot assign to expression %v", rightExpr)
+	}
+
+	var err error
+	leftExpr, rightExpr, err = checkTypesAndCast(leftExpr, rightExpr, operatorType)
+	if err != nil {
+		return nil, err
+	}
+
+	if operatorType == cparser.OperatorTypeAssign {
+		return &Expr{
+			Type: leftExpr.Type,
+			Assign: &Assign{
+				To:   leftExpr,
+				Expr: rightExpr,
+			},
+		}, nil
+	}
+
+	if operatorType == cparser.OperatorTypeAdd_equals {
+		return &Expr{
+			Type: leftExpr.Type,
+			Assign: &Assign{
+				To: leftExpr,
+				Expr: &Expr{
+					Type: leftExpr.Type,
+					Numeric: &NumericOpExpr{
+						Left:  leftExpr,
+						Op:    NumOpAdd,
+						Right: rightExpr,
+					},
+				},
+			},
+		}, nil
+	}
+
+	panic("invalid")
 }
 
 func int64Type() Type {
@@ -1216,14 +1211,6 @@ func charType() Type {
 	return Type{Kind: KindPrimitive, Prim: PrimChar}
 }
 
-func compatibleTypes(t1, t2 Type) bool {
-	if t1.Kind == KindStruct {
-		return t2.Kind == KindArray
-	}
-
-	panic("imlp")
-}
-
 func newScope() *Scope {
 	return &Scope{
 		vars:    make(map[cparser.IDEN]Var),
@@ -1232,27 +1219,41 @@ func newScope() *Scope {
 	}
 }
 
-func handleCompareOpConversion(l, r *Expr) (*Expr, *Expr, error) {
+func checkTypesAndCast(l, r *Expr, operatorType cparser.OperatorType) (*Expr, *Expr, error) {
 	if l.Type.Equals(r.Type) {
 		return l, r, nil
 	}
 
 	if l.Type.Kind != r.Type.Kind {
+		pointer := l.Type.Kind == KindPointer || r.Type.Kind == KindPointer
+		prim := l.Type.Kind == KindPrimitive || r.Type.Kind == KindPrimitive
+		if pointer && prim {
+			return l, r, nil
+		}
+
 		return nil, nil, fmt.Errorf("cannot compare %s with %s", l.Type, r.Type)
+	}
+
+	if assignOperations[operatorType] {
+		if l.Type.Kind == KindPrimitive {
+			return l, castExpr(r, l.Type), nil
+		}
+
+		return nil, nil, fmt.Errorf("incompatible assign types: %v -- %v", l.Type, r.Type)
 	}
 
 	if l.Type.Kind == KindPrimitive {
 		if l.Type.Prim.Higher(r.Type.Prim) {
-			return l, promoteExpr(r, l.Type), nil
+			return l, castExpr(r, l.Type), nil
 		} else {
-			return promoteExpr(l, r.Type), r, nil
+			return castExpr(l, r.Type), r, nil
 		}
 	}
 
-	panic("impl")
+	return nil, nil, fmt.Errorf("incompatible types: %v -- %v", l.Type, r.Type)
 }
 
-func promoteExpr(e *Expr, t Type) *Expr {
+func castExpr(e *Expr, t Type) *Expr {
 	return &Expr{
 		Type: t,
 		Cast: &Cast{

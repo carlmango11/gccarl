@@ -10,17 +10,17 @@ const (
 
 type Main struct {
 	Type    MainType
-	SubExpr *Main_SubExprOption
-	Comp    *Main_CompOption
+	SubExpr *Main_SubExprOption `json:",omitempty"`
+	Comp    *Main_CompOption    `json:",omitempty"`
 }
 type Main_SubExprOption struct {
-	SubExpr *SubExpr
+	SubExpr *SubExpr `json:",omitempty"`
 }
 
 type Main_CompOption struct {
-	SubExpr  *SubExpr
-	Operator *Operator
-	Main     *Main
+	SubExpr  *SubExpr  `json:",omitempty"`
+	Operator *Operator `json:",omitempty"`
+	Main     *Main     `json:",omitempty"`
 }
 
 type OperatorType string
@@ -40,16 +40,16 @@ const (
 
 type Operator struct {
 	Type     OperatorType
-	Gte      *Operator_GteOption
-	Lte      *Operator_LteOption
-	Mod      *Operator_ModOption
-	Less     *Operator_LessOption
-	Equal    *Operator_EqualOption
-	NotEqual *Operator_NotEqualOption
-	Plus     *Operator_PlusOption
-	Minus    *Operator_MinusOption
-	Divide   *Operator_DivideOption
-	Multiply *Operator_MultiplyOption
+	Gte      *Operator_GteOption      `json:",omitempty"`
+	Lte      *Operator_LteOption      `json:",omitempty"`
+	Mod      *Operator_ModOption      `json:",omitempty"`
+	Less     *Operator_LessOption     `json:",omitempty"`
+	Equal    *Operator_EqualOption    `json:",omitempty"`
+	NotEqual *Operator_NotEqualOption `json:",omitempty"`
+	Plus     *Operator_PlusOption     `json:",omitempty"`
+	Minus    *Operator_MinusOption    `json:",omitempty"`
+	Divide   *Operator_DivideOption   `json:",omitempty"`
+	Multiply *Operator_MultiplyOption `json:",omitempty"`
 }
 type Operator_GteOption struct {
 	GTE GTE
@@ -101,9 +101,9 @@ const (
 
 type SubExpr struct {
 	Type    SubExprType
-	Iden    *SubExpr_IdenOption
-	Defined *SubExpr_DefinedOption
-	Parens  *SubExpr_ParensOption
+	Iden    *SubExpr_IdenOption    `json:",omitempty"`
+	Defined *SubExpr_DefinedOption `json:",omitempty"`
+	Parens  *SubExpr_ParensOption  `json:",omitempty"`
 }
 type SubExpr_IdenOption struct {
 	IDEN IDEN
@@ -118,7 +118,7 @@ type SubExpr_DefinedOption struct {
 
 type SubExpr_ParensOption struct {
 	LPAREN LPAREN
-	Main   *Main
+	Main   *Main `json:",omitempty"`
 	RPAREN RPAREN
 }
 

@@ -201,7 +201,12 @@ func generateOptionType(rk RuleKey, parts []*grammar.Part) string {
 
 	fields := partFields(parts)
 	for i, part := range parts {
-		fmt.Fprintf(&sb, "\t%s %s\n", fields[i], partType(part))
+		tag := ""
+		if part.IsRule() || part.Cardinality == grammar.CardMultiple || part.Cardinality == grammar.CardOneOrMore {
+			tag = " `json:\",omitempty\"`"
+		}
+
+		fmt.Fprintf(&sb, "\t%s %s%s\n", fields[i], partType(part), tag)
 	}
 
 	sb.WriteString("}\n\n")
@@ -242,7 +247,7 @@ func (g *Generator) generateRuleType(rule grammar.RuleName, options []*grammar.O
 		optionName := kebabToCamel(string(o.Name))
 
 		enums.WriteString(fmt.Sprintf("\n\t%s %s = \"%s\"", typeEnumField(rule, o.Name), typeEnumType(rule), o.Name))
-		fields.WriteString(fmt.Sprintf("\n\t%s *%s", optionName, optionStruct(rule, o.Name)))
+		fields.WriteString(fmt.Sprintf("\n\t%s *%s `json:\",omitempty\"`", optionName, optionStruct(rule, o.Name)))
 	}
 
 	text = strings.ReplaceAll(text, "{{type-enums}}", enums.String())

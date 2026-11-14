@@ -2,6 +2,7 @@
 package cparser
 
 import (
+	"encoding/json"
 	"fmt"
 	"github.com/carlmango11/gccarl/gccarl/tokens"
 	"io"
@@ -21,6 +22,7 @@ var TokenDefinitions = []*tokens.TokenDef{
 	{Name: "VOID", Literal: "void"},
 	{Name: "STRUCT", Literal: "struct"},
 	{Name: "UNSIGNED", Literal: "unsigned"},
+	{Name: "LONG", Literal: "long"},
 	{Name: "AMPERSAND", Literal: "&"},
 	{Name: "ASTERISKS", Literal: "*"},
 	{Name: "LESS_THAN", Literal: "<"},
@@ -86,20 +88,29 @@ func Parse(reader tokens.Reader) (*Main, error) {
 		}
 		p.tokens = append(p.tokens, token)
 	}
-	var tree *Main
+	var trees []*Main
 	for _, match := range p.parseMain(0) {
 		if match.end != len(p.tokens) {
 			p.expect(match.end, "end of input")
 			continue
 		}
-		if tree != nil {
-			return nil, fmt.Errorf("ambiguous input: multiple complete parses")
+
+		trees = append(trees, match.value)
+	}
+
+	if len(trees) > 1 {
+		alternatives, err := json.MarshalIndent(trees, "", "  ")
+		if err != nil {
+			return nil, fmt.Errorf("ambiguous input: multiple complete parses; cannot format alternatives: %w", err)
 		}
-		tree = match.value
+
+		return nil, fmt.Errorf("ambiguous input: multiple complete parses\n%s", alternatives)
 	}
-	if tree != nil {
-		return tree, nil
+
+	if len(trees) == 1 {
+		return trees[0], nil
 	}
+
 	expected := make([]string, 0, len(p.expected))
 	for name := range p.expected {
 		expected = append(expected, name)
@@ -208,6 +219,7 @@ type parseState struct {
 	cacheParameterisedType      map[int][]parseMatch[*ParameterisedType]
 	cacheParams                 map[int][]parseMatch[*Params]
 	cacheParamsDef              map[int][]parseMatch[*ParamsDef]
+	cacheSizeofArgs             map[int][]parseMatch[*SizeofArgs]
 	cacheStatement              map[int][]parseMatch[*Statement]
 	cacheStatementDeclaration   map[int][]parseMatch[*StatementDeclaration]
 	cacheSubExpr                map[int][]parseMatch[*SubExpr]
@@ -857,14 +869,6 @@ func (p *parseState) parseParameterisedType(pos int) []parseMatch[*Parameterised
 			matches = append(matches, parseMatch[*ParameterisedType]{value: &ParameterisedType{Type: ParameterisedTypeTypeTypeArg, TypeArg: &value}, end: state.end})
 		}
 	}
-	{
-		states := []parseMatch[ParameterisedType_ExprOption]{{end: pos}}
-		states = extendMatches(states, p.parseExpr, func(value *ParameterisedType_ExprOption, child *Expr) { value.Expr = child })
-		for _, state := range states {
-			value := state.value
-			matches = append(matches, parseMatch[*ParameterisedType]{value: &ParameterisedType{Type: ParameterisedTypeTypeExpr, Expr: &value}, end: state.end})
-		}
-	}
 	if p.cacheParameterisedType == nil {
 		p.cacheParameterisedType = map[int][]parseMatch[*ParameterisedType]{}
 	}
@@ -909,6 +913,33 @@ func (p *parseState) parseParamsDef(pos int) []parseMatch[*ParamsDef] {
 		p.cacheParamsDef = map[int][]parseMatch[*ParamsDef]{}
 	}
 	p.cacheParamsDef[pos] = matches
+	return matches
+}
+func (p *parseState) parseSizeofArgs(pos int) []parseMatch[*SizeofArgs] {
+	if matches, ok := p.cacheSizeofArgs[pos]; ok {
+		return matches
+	}
+	var matches []parseMatch[*SizeofArgs]
+	{
+		states := []parseMatch[SizeofArgs_PtOption]{{end: pos}}
+		states = extendMatches(states, p.parseParameterisedType, func(value *SizeofArgs_PtOption, child *ParameterisedType) { value.ParameterisedType = child })
+		for _, state := range states {
+			value := state.value
+			matches = append(matches, parseMatch[*SizeofArgs]{value: &SizeofArgs{Type: SizeofArgsTypePt, Pt: &value}, end: state.end})
+		}
+	}
+	{
+		states := []parseMatch[SizeofArgs_ExprOption]{{end: pos}}
+		states = extendMatches(states, p.parseExpr, func(value *SizeofArgs_ExprOption, child *Expr) { value.Expr = child })
+		for _, state := range states {
+			value := state.value
+			matches = append(matches, parseMatch[*SizeofArgs]{value: &SizeofArgs{Type: SizeofArgsTypeExpr, Expr: &value}, end: state.end})
+		}
+	}
+	if p.cacheSizeofArgs == nil {
+		p.cacheSizeofArgs = map[int][]parseMatch[*SizeofArgs]{}
+	}
+	p.cacheSizeofArgs[pos] = matches
 	return matches
 }
 func (p *parseState) parseStatement(pos int) []parseMatch[*Statement] {
@@ -1076,7 +1107,7 @@ func (p *parseState) parseSubExpr(pos int) []parseMatch[*SubExpr] {
 		states := []parseMatch[SubExpr_SizeofOption]{{end: pos}}
 		states = extendMatches(states, func(pos int) []parseMatch[SIZEOF] { return matchToken[SIZEOF](p, pos, "SIZEOF") }, func(value *SubExpr_SizeofOption, child SIZEOF) { value.SIZEOF = child })
 		states = extendMatches(states, func(pos int) []parseMatch[LPAREN] { return matchToken[LPAREN](p, pos, "LPAREN") }, func(value *SubExpr_SizeofOption, child LPAREN) { value.LPAREN = child })
-		states = extendMatches(states, p.parseParameterisedType, func(value *SubExpr_SizeofOption, child *ParameterisedType) { value.ParameterisedType = child })
+		states = extendMatches(states, p.parseSizeofArgs, func(value *SubExpr_SizeofOption, child *SizeofArgs) { value.SizeofArgs = child })
 		states = extendMatches(states, func(pos int) []parseMatch[RPAREN] { return matchToken[RPAREN](p, pos, "RPAREN") }, func(value *SubExpr_SizeofOption, child RPAREN) { value.RPAREN = child })
 		for _, state := range states {
 			value := state.value
@@ -1243,6 +1274,15 @@ func (p *parseState) parseType(pos int) []parseMatch[*Type] {
 		for _, state := range states {
 			value := state.value
 			matches = append(matches, parseMatch[*Type]{value: &Type{Type: TypeTypeConst, Const: &value}, end: state.end})
+		}
+	}
+	{
+		states := []parseMatch[Type_LongOption]{{end: pos}}
+		states = extendMatches(states, func(pos int) []parseMatch[LONG] { return matchToken[LONG](p, pos, "LONG") }, func(value *Type_LongOption, child LONG) { value.LONG = child })
+		states = extendMatches(states, func(pos int) []parseMatch[INT_TYPE] { return matchToken[INT_TYPE](p, pos, "INT_TYPE") }, func(value *Type_LongOption, child INT_TYPE) { value.INT_TYPE = child })
+		for _, state := range states {
+			value := state.value
+			matches = append(matches, parseMatch[*Type]{value: &Type{Type: TypeTypeLong, Long: &value}, end: state.end})
 		}
 	}
 	if p.cacheType == nil {

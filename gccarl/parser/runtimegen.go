@@ -30,7 +30,7 @@ func (p *Parser) Generate(tokenInput io.Reader, outDir, packageName string) erro
 	g := &Generator{grammar: p.grammar, packageName: packageName}
 	g.generateTypes()
 	var code strings.Builder
-	fmt.Fprintf(&code, "package %s\nimport (\"fmt\"; \"io\"; \"sort\"; \"strings\"; \"github.com/carlmango11/gccarl/gccarl/tokens\")\n", packageName)
+	fmt.Fprintf(&code, "package %s\nimport (\"encoding/json\"; \"fmt\"; \"io\"; \"sort\"; \"strings\"; \"github.com/carlmango11/gccarl/gccarl/tokens\")\n", packageName)
 	for _, d := range definitions {
 		if d.Regex != nil {
 			code.WriteString("import \"regexp\"\n")
@@ -153,7 +153,7 @@ func validateGeneration(rules map[grammar.RuleName]*grammar.Rule, definitions []
 	if rules["main"] == nil {
 		return fmt.Errorf("grammar requires a main rule")
 	}
-	symbols := map[string]bool{"Parse": true, "parseState": true, "parseMatch": true, "TokenDefinitions": true, "matchToken": true, "extendMatches": true, "optionalMatch": true, "repeatedMatches": true, "tokens": true, "fmt": true, "io": true, "sort": true, "strings": true, "regexp": true}
+	symbols := map[string]bool{"Parse": true, "parseState": true, "parseMatch": true, "TokenDefinitions": true, "matchToken": true, "extendMatches": true, "optionalMatch": true, "repeatedMatches": true, "tokens": true, "fmt": true, "io": true, "sort": true, "strings": true, "regexp": true, "json": true}
 	add := func(name string) error {
 		if !gotoken.IsIdentifier(name) || name == "_" {
 			return fmt.Errorf("invalid generated identifier %q", name)

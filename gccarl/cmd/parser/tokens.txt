@@ -10,6 +10,7 @@ CHAR_TYPE: 'char'
 VOID: 'void'
 STRUCT: 'struct'
 UNSIGNED: 'unsigned'
+LONG: 'long'
 
 AMPERSAND: '&'
 ASTERISKS: '*'

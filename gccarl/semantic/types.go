@@ -30,6 +30,27 @@ const (
 	PrimFloat32
 )
 
+func (p PrimitiveType) String() string {
+	switch p {
+	case PrimUnset:
+		return "<no prim>"
+	case PrimInt32:
+		return "int32"
+	case PrimUInt32:
+		return "uint32"
+	case PrimInt64:
+		return "int64"
+	case PrimChar:
+		return "char"
+	case PrimBool:
+		return "bool"
+	case PrimFloat32:
+		return "float32"
+	default:
+		return fmt.Sprintf("<unknown prim type: %#x>", int(p))
+	}
+}
+
 func (p PrimitiveType) Size() Size {
 	switch p {
 	case PrimInt32, PrimUInt32:
@@ -79,6 +100,23 @@ const (
 	KindArray
 	KindPointer
 )
+
+func (k Kind) String() string {
+	switch k {
+	case KindVoid:
+		return "void"
+	case KindPrimitive:
+		return "primitive"
+	case KindStruct:
+		return "struct"
+	case KindArray:
+		return "array"
+	case KindPointer:
+		return "pointer"
+	default:
+		panic("unknown kind")
+	}
+}
 
 type Size int
 
@@ -337,7 +375,9 @@ func (e *Expr) ConstantValue() int64 {
 	case e.Literal != nil:
 		switch e.Type.Prim {
 		case PrimInt32:
-			return int64(e.Literal.Int32)
+			return e.Literal.Int
+		case PrimInt64:
+			return e.Literal.Int
 		case PrimChar:
 			return int64(e.Literal.Char)
 		default:
@@ -371,9 +411,8 @@ type Cast struct {
 }
 
 type Literal struct {
-	Int32 int32
-	Int64 int64
-	Char  byte
+	Int  int64
+	Char byte
 }
 
 type FuncCall struct {

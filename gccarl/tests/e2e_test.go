@@ -36,9 +36,9 @@ func TestPrograms(t *testing.T) {
 			continue
 		}
 
-		if name != "pointer_cast.c" {
-			continue
-		}
+		//if name != "subexpr.c" {
+		//	continue
+		//}
 
 		t.Run(name, func(t *testing.T) {
 			runTest(t, "./testdata/"+name)

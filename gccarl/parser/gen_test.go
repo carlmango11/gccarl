@@ -100,19 +100,32 @@ func TestRejectUnsupportedGrammars(t *testing.T) {
 
 func TestGeneratedNullableAndAmbiguous(t *testing.T) {
 	runGeneratedTests(t, `main:
-  number:NUM
+  number:NUM extra? PLUS*
   duplicate:NUM
+  third:NUM
   empty:item
 item:
   value:IDEN?
+extra:
+  value:IDEN
 `, `package example
-import ("testing"; "strings"; "github.com/carlmango11/gccarl/gccarl/tokens")
+import ("encoding/json"; "testing"; "strings"; "github.com/carlmango11/gccarl/gccarl/tokens")
 func TestNullableAndAmbiguous(t *testing.T) {
  tree,err:=Parse(tokens.NewReader(TokenDefinitions, ""))
  if err!=nil || tree.Empty==nil || tree.Empty.Item.Value.IDEN!="" {t.Fatalf("nullable: %#v %v",tree,err)}
  tree,err=Parse(tokens.NewReader(TokenDefinitions, "name"))
  if err!=nil || tree.Empty.Item.Value.IDEN!="name" {t.Fatalf("nonempty: %#v %v",tree,err)}
- if tree,err:=Parse(tokens.NewReader(TokenDefinitions, "1"));tree!=nil || err==nil || !strings.Contains(err.Error(),"ambiguous") {t.Fatalf("ambiguous: %#v %v",tree,err)}
+ tree,err=Parse(tokens.NewReader(TokenDefinitions, "1"))
+ if tree!=nil || err==nil {t.Fatalf("ambiguous: %#v %v",tree,err)}
+ const prefix="ambiguous input: multiple complete parses\n"
+ if !strings.HasPrefix(err.Error(),prefix) {t.Fatalf("missing alternatives: %v",err)}
+
+ if strings.Contains(err.Error(), ": null") {t.Fatalf("null fields in alternatives: %v",err)}
+
+ var alternatives []*Main
+ if decodeErr:=json.Unmarshal([]byte(strings.TrimPrefix(err.Error(),prefix)),&alternatives);decodeErr!=nil {t.Fatal(decodeErr)}
+ if len(alternatives)!=3 {t.Fatalf("expected all three complete parses, got %d",len(alternatives))}
+ if alternatives[0].Type!=MainTypeNumber || alternatives[0].Number.NUM!="1" || alternatives[1].Type!=MainTypeDuplicate || alternatives[1].Duplicate.NUM!="1" || alternatives[2].Type!=MainTypeThird || alternatives[2].Third.NUM!="1" {t.Fatalf("incorrect alternatives: %v",err)}
 }
 `)
 }

@@ -9,11 +9,11 @@ const (
 
 type ArrayEntries struct {
 	Type    ArrayEntriesType
-	Entries *ArrayEntries_EntriesOption
+	Entries *ArrayEntries_EntriesOption `json:",omitempty"`
 }
 type ArrayEntries_EntriesOption struct {
-	Expr      *Expr
-	CommaExpr []*CommaExpr
+	Expr      *Expr        `json:",omitempty"`
+	CommaExpr []*CommaExpr `json:",omitempty"`
 }
 
 type ArrayIndexAccessType string
@@ -24,11 +24,11 @@ const (
 
 type ArrayIndexAccess struct {
 	Type       ArrayIndexAccessType
-	ArrayIndex *ArrayIndexAccess_ArrayIndexOption
+	ArrayIndex *ArrayIndexAccess_ArrayIndexOption `json:",omitempty"`
 }
 type ArrayIndexAccess_ArrayIndexOption struct {
 	LSQUARE LSQUARE
-	Expr    *Expr
+	Expr    *Expr `json:",omitempty"`
 	RSQUARE RSQUARE
 }
 
@@ -40,7 +40,7 @@ const (
 
 type ArrayIndexDef struct {
 	Type       ArrayIndexDefType
-	ArrayIndex *ArrayIndexDef_ArrayIndexOption
+	ArrayIndex *ArrayIndexDef_ArrayIndexOption `json:",omitempty"`
 }
 type ArrayIndexDef_ArrayIndexOption struct {
 	LSQUARE LSQUARE
@@ -56,11 +56,11 @@ const (
 
 type Block struct {
 	Type  BlockType
-	Block *Block_BlockOption
+	Block *Block_BlockOption `json:",omitempty"`
 }
 type Block_BlockOption struct {
 	LBRACE               LBRACE
-	StatementDeclaration []*StatementDeclaration
+	StatementDeclaration []*StatementDeclaration `json:",omitempty"`
 	RBRACE               RBRACE
 }
 
@@ -72,11 +72,11 @@ const (
 
 type CommaCompEntry struct {
 	Type CommaCompEntryType
-	E    *CommaCompEntry_EOption
+	E    *CommaCompEntry_EOption `json:",omitempty"`
 }
 type CommaCompEntry_EOption struct {
 	COMMA     COMMA
-	CompEntry *CompEntry
+	CompEntry *CompEntry `json:",omitempty"`
 }
 
 type CommaExprType string
@@ -87,11 +87,11 @@ const (
 
 type CommaExpr struct {
 	Type      CommaExprType
-	CommaExpr *CommaExpr_CommaExprOption
+	CommaExpr *CommaExpr_CommaExprOption `json:",omitempty"`
 }
 type CommaExpr_CommaExprOption struct {
 	COMMA COMMA
-	Expr  *Expr
+	Expr  *Expr `json:",omitempty"`
 }
 
 type CommaParamDefType string
@@ -102,11 +102,11 @@ const (
 
 type CommaParamDef struct {
 	Type  CommaParamDefType
-	Param *CommaParamDef_ParamOption
+	Param *CommaParamDef_ParamOption `json:",omitempty"`
 }
 type CommaParamDef_ParamOption struct {
 	COMMA    COMMA
-	ParamDef *ParamDef
+	ParamDef *ParamDef `json:",omitempty"`
 }
 
 type CompEntriesType string
@@ -117,11 +117,11 @@ const (
 
 type CompEntries struct {
 	Type    CompEntriesType
-	Entries *CompEntries_EntriesOption
+	Entries *CompEntries_EntriesOption `json:",omitempty"`
 }
 type CompEntries_EntriesOption struct {
-	CompEntry      *CompEntry
-	CommaCompEntry []*CommaCompEntry
+	CompEntry      *CompEntry        `json:",omitempty"`
+	CommaCompEntry []*CommaCompEntry `json:",omitempty"`
 	COMMA          COMMA
 }
 
@@ -134,17 +134,17 @@ const (
 
 type CompEntry struct {
 	Type     CompEntryType
-	Labelled *CompEntry_LabelledOption
-	Anon     *CompEntry_AnonOption
+	Labelled *CompEntry_LabelledOption `json:",omitempty"`
+	Anon     *CompEntry_AnonOption     `json:",omitempty"`
 }
 type CompEntry_LabelledOption struct {
-	EntryLabelField []*EntryLabelField
+	EntryLabelField []*EntryLabelField `json:",omitempty"`
 	EQUALS          EQUALS
-	Initialiser     *Initialiser
+	Initialiser     *Initialiser `json:",omitempty"`
 }
 
 type CompEntry_AnonOption struct {
-	Initialiser *Initialiser
+	Initialiser *Initialiser `json:",omitempty"`
 }
 
 type CompExprType string
@@ -157,23 +157,23 @@ const (
 
 type CompExpr struct {
 	Type     CompExprType
-	CompExpr *CompExpr_CompExprOption
-	Incr     *CompExpr_IncrOption
-	Decr     *CompExpr_DecrOption
+	CompExpr *CompExpr_CompExprOption `json:",omitempty"`
+	Incr     *CompExpr_IncrOption     `json:",omitempty"`
+	Decr     *CompExpr_DecrOption     `json:",omitempty"`
 }
 type CompExpr_CompExprOption struct {
-	SubExpr  *SubExpr
-	Operator *Operator
-	Expr     *Expr
+	SubExpr  *SubExpr  `json:",omitempty"`
+	Operator *Operator `json:",omitempty"`
+	Expr     *Expr     `json:",omitempty"`
 }
 
 type CompExpr_IncrOption struct {
-	SubExpr  *SubExpr
+	SubExpr  *SubExpr `json:",omitempty"`
 	PLUSPLUS PLUSPLUS
 }
 
 type CompExpr_DecrOption struct {
-	SubExpr    *SubExpr
+	SubExpr    *SubExpr `json:",omitempty"`
 	MINUSMINUS MINUSMINUS
 }
 
@@ -185,13 +185,13 @@ const (
 
 type DecAssign struct {
 	Type     DecAssignType
-	Standard *DecAssign_StandardOption
+	Standard *DecAssign_StandardOption `json:",omitempty"`
 }
 type DecAssign_StandardOption struct {
-	Type        *Type
-	VariableDef *VariableDef
+	Type        *Type        `json:",omitempty"`
+	VariableDef *VariableDef `json:",omitempty"`
 	EQUALS      EQUALS
-	Initialiser *Initialiser
+	Initialiser *Initialiser `json:",omitempty"`
 }
 
 type DecDefType string
@@ -204,25 +204,25 @@ const (
 
 type DecDef struct {
 	Type        DecDefType
-	FuncDef     *DecDef_FuncDefOption
-	DecAssign   *DecDef_DecAssignOption
-	Declaration *DecDef_DeclarationOption
+	FuncDef     *DecDef_FuncDefOption     `json:",omitempty"`
+	DecAssign   *DecDef_DecAssignOption   `json:",omitempty"`
+	Declaration *DecDef_DeclarationOption `json:",omitempty"`
 }
 type DecDef_FuncDefOption struct {
-	Type      *Type
+	Type      *Type `json:",omitempty"`
 	IDEN      IDEN
 	LPAREN    LPAREN
-	ParamsDef *ParamsDef
+	ParamsDef *ParamsDef `json:",omitempty"`
 	RPAREN    RPAREN
-	Block     *Block
+	Block     *Block `json:",omitempty"`
 }
 
 type DecDef_DecAssignOption struct {
-	DecAssign *DecAssign
+	DecAssign *DecAssign `json:",omitempty"`
 }
 
 type DecDef_DeclarationOption struct {
-	Declaration *Declaration
+	Declaration *Declaration `json:",omitempty"`
 }
 
 type DeclarationType string
@@ -235,12 +235,12 @@ const (
 
 type Declaration struct {
 	Type      DeclarationType
-	VarDec    *Declaration_VarDecOption
-	StructDef *Declaration_StructDefOption
-	Typedef   *Declaration_TypedefOption
+	VarDec    *Declaration_VarDecOption    `json:",omitempty"`
+	StructDef *Declaration_StructDefOption `json:",omitempty"`
+	Typedef   *Declaration_TypedefOption   `json:",omitempty"`
 }
 type Declaration_VarDecOption struct {
-	VarDec *VarDec
+	VarDec *VarDec `json:",omitempty"`
 	SEMI   SEMI
 }
 
@@ -248,14 +248,14 @@ type Declaration_StructDefOption struct {
 	STRUCT      STRUCT
 	IDEN        IDEN
 	LBRACE      LBRACE
-	VarDecColon []*VarDecColon
+	VarDecColon []*VarDecColon `json:",omitempty"`
 	RBRACE      RBRACE
 }
 
 type Declaration_TypedefOption struct {
 	TYPEDEF     TYPEDEF
-	Type        *Type
-	VariableDef *VariableDef
+	Type        *Type        `json:",omitempty"`
+	VariableDef *VariableDef `json:",omitempty"`
 	SEMI        SEMI
 }
 
@@ -267,11 +267,11 @@ const (
 
 type Else struct {
 	Type ElseType
-	Else *Else_ElseOption
+	Else *Else_ElseOption `json:",omitempty"`
 }
 type Else_ElseOption struct {
 	ELSE      ELSE
-	Statement *Statement
+	Statement *Statement `json:",omitempty"`
 }
 
 type EntryLabelFieldType string
@@ -282,7 +282,7 @@ const (
 
 type EntryLabelField struct {
 	Type EntryLabelFieldType
-	C    *EntryLabelField_COption
+	C    *EntryLabelField_COption `json:",omitempty"`
 }
 type EntryLabelField_COption struct {
 	FULL_STOP FULL_STOP
@@ -298,15 +298,15 @@ const (
 
 type Expr struct {
 	Type    ExprType
-	SubExpr *Expr_SubExprOption
-	Comp    *Expr_CompOption
+	SubExpr *Expr_SubExprOption `json:",omitempty"`
+	Comp    *Expr_CompOption    `json:",omitempty"`
 }
 type Expr_SubExprOption struct {
-	SubExpr *SubExpr
+	SubExpr *SubExpr `json:",omitempty"`
 }
 
 type Expr_CompOption struct {
-	CompExpr *CompExpr
+	CompExpr *CompExpr `json:",omitempty"`
 }
 
 type InitialiserType string
@@ -318,16 +318,16 @@ const (
 
 type Initialiser struct {
 	Type InitialiserType
-	Expr *Initialiser_ExprOption
-	List *Initialiser_ListOption
+	Expr *Initialiser_ExprOption `json:",omitempty"`
+	List *Initialiser_ListOption `json:",omitempty"`
 }
 type Initialiser_ExprOption struct {
-	Expr *Expr
+	Expr *Expr `json:",omitempty"`
 }
 
 type Initialiser_ListOption struct {
 	LBRACE      LBRACE
-	CompEntries *CompEntries
+	CompEntries *CompEntries `json:",omitempty"`
 	RBRACE      RBRACE
 }
 
@@ -340,17 +340,17 @@ const (
 
 type InnerSubVariableAccess struct {
 	Type  InnerSubVariableAccessType
-	Dot   *InnerSubVariableAccess_DotOption
-	Arrow *InnerSubVariableAccess_ArrowOption
+	Dot   *InnerSubVariableAccess_DotOption   `json:",omitempty"`
+	Arrow *InnerSubVariableAccess_ArrowOption `json:",omitempty"`
 }
 type InnerSubVariableAccess_DotOption struct {
 	FULL_STOP         FULL_STOP
-	SubVariableAccess *SubVariableAccess
+	SubVariableAccess *SubVariableAccess `json:",omitempty"`
 }
 
 type InnerSubVariableAccess_ArrowOption struct {
 	RIGHT_ARROW       RIGHT_ARROW
-	SubVariableAccess *SubVariableAccess
+	SubVariableAccess *SubVariableAccess `json:",omitempty"`
 }
 
 type MainType string
@@ -361,10 +361,10 @@ const (
 
 type Main struct {
 	Type MainType
-	Main *Main_MainOption
+	Main *Main_MainOption `json:",omitempty"`
 }
 type Main_MainOption struct {
-	DecDef []*DecDef
+	DecDef []*DecDef `json:",omitempty"`
 }
 
 type OperatorType string
@@ -386,18 +386,18 @@ const (
 
 type Operator struct {
 	Type       OperatorType
-	Gte        *Operator_GteOption
-	Lte        *Operator_LteOption
-	Mod        *Operator_ModOption
-	Less       *Operator_LessOption
-	Equal      *Operator_EqualOption
-	NotEqual   *Operator_NotEqualOption
-	Plus       *Operator_PlusOption
-	Minus      *Operator_MinusOption
-	Divide     *Operator_DivideOption
-	Multiply   *Operator_MultiplyOption
-	Assign     *Operator_AssignOption
-	Add_equals *Operator_Add_equalsOption
+	Gte        *Operator_GteOption        `json:",omitempty"`
+	Lte        *Operator_LteOption        `json:",omitempty"`
+	Mod        *Operator_ModOption        `json:",omitempty"`
+	Less       *Operator_LessOption       `json:",omitempty"`
+	Equal      *Operator_EqualOption      `json:",omitempty"`
+	NotEqual   *Operator_NotEqualOption   `json:",omitempty"`
+	Plus       *Operator_PlusOption       `json:",omitempty"`
+	Minus      *Operator_MinusOption      `json:",omitempty"`
+	Divide     *Operator_DivideOption     `json:",omitempty"`
+	Multiply   *Operator_MultiplyOption   `json:",omitempty"`
+	Assign     *Operator_AssignOption     `json:",omitempty"`
+	Add_equals *Operator_Add_equalsOption `json:",omitempty"`
 }
 type Operator_GteOption struct {
 	GTE GTE
@@ -456,12 +456,12 @@ const (
 
 type ParamDef struct {
 	Type     ParamDefType
-	Param    *ParamDef_ParamOption
-	Variadic *ParamDef_VariadicOption
+	Param    *ParamDef_ParamOption    `json:",omitempty"`
+	Variadic *ParamDef_VariadicOption `json:",omitempty"`
 }
 type ParamDef_ParamOption struct {
-	Type        *Type
-	VariableDef *VariableDef
+	Type        *Type        `json:",omitempty"`
+	VariableDef *VariableDef `json:",omitempty"`
 }
 
 type ParamDef_VariadicOption struct {
@@ -472,21 +472,15 @@ type ParameterisedTypeType string
 
 const (
 	ParameterisedTypeTypeTypeArg ParameterisedTypeType = "type-arg"
-	ParameterisedTypeTypeExpr    ParameterisedTypeType = "expr"
 )
 
 type ParameterisedType struct {
 	Type    ParameterisedTypeType
-	TypeArg *ParameterisedType_TypeArgOption
-	Expr    *ParameterisedType_ExprOption
+	TypeArg *ParameterisedType_TypeArgOption `json:",omitempty"`
 }
 type ParameterisedType_TypeArgOption struct {
-	Type     *Type
-	TypeArgs *TypeArgs
-}
-
-type ParameterisedType_ExprOption struct {
-	Expr *Expr
+	Type     *Type     `json:",omitempty"`
+	TypeArgs *TypeArgs `json:",omitempty"`
 }
 
 type ParamsType string
@@ -497,11 +491,11 @@ const (
 
 type Params struct {
 	Type   ParamsType
-	Params *Params_ParamsOption
+	Params *Params_ParamsOption `json:",omitempty"`
 }
 type Params_ParamsOption struct {
-	Expr      *Expr
-	CommaExpr []*CommaExpr
+	Expr      *Expr        `json:",omitempty"`
+	CommaExpr []*CommaExpr `json:",omitempty"`
 }
 
 type ParamsDefType string
@@ -512,11 +506,31 @@ const (
 
 type ParamsDef struct {
 	Type   ParamsDefType
-	Params *ParamsDef_ParamsOption
+	Params *ParamsDef_ParamsOption `json:",omitempty"`
 }
 type ParamsDef_ParamsOption struct {
-	ParamDef      *ParamDef
-	CommaParamDef []*CommaParamDef
+	ParamDef      *ParamDef        `json:",omitempty"`
+	CommaParamDef []*CommaParamDef `json:",omitempty"`
+}
+
+type SizeofArgsType string
+
+const (
+	SizeofArgsTypePt   SizeofArgsType = "pt"
+	SizeofArgsTypeExpr SizeofArgsType = "expr"
+)
+
+type SizeofArgs struct {
+	Type SizeofArgsType
+	Pt   *SizeofArgs_PtOption   `json:",omitempty"`
+	Expr *SizeofArgs_ExprOption `json:",omitempty"`
+}
+type SizeofArgs_PtOption struct {
+	ParameterisedType *ParameterisedType `json:",omitempty"`
+}
+
+type SizeofArgs_ExprOption struct {
+	Expr *Expr `json:",omitempty"`
 }
 
 type StatementType string
@@ -535,29 +549,29 @@ const (
 
 type Statement struct {
 	Type      StatementType
-	DecAssign *Statement_DecAssignOption
-	Expr      *Statement_ExprOption
-	Return    *Statement_ReturnOption
-	Break     *Statement_BreakOption
-	If        *Statement_IfOption
-	While     *Statement_WhileOption
-	For       *Statement_ForOption
-	Switch    *Statement_SwitchOption
-	Compound  *Statement_CompoundOption
+	DecAssign *Statement_DecAssignOption `json:",omitempty"`
+	Expr      *Statement_ExprOption      `json:",omitempty"`
+	Return    *Statement_ReturnOption    `json:",omitempty"`
+	Break     *Statement_BreakOption     `json:",omitempty"`
+	If        *Statement_IfOption        `json:",omitempty"`
+	While     *Statement_WhileOption     `json:",omitempty"`
+	For       *Statement_ForOption       `json:",omitempty"`
+	Switch    *Statement_SwitchOption    `json:",omitempty"`
+	Compound  *Statement_CompoundOption  `json:",omitempty"`
 }
 type Statement_DecAssignOption struct {
-	DecAssign *DecAssign
+	DecAssign *DecAssign `json:",omitempty"`
 	SEMI      SEMI
 }
 
 type Statement_ExprOption struct {
-	Expr *Expr
+	Expr *Expr `json:",omitempty"`
 	SEMI SEMI
 }
 
 type Statement_ReturnOption struct {
 	RETURN RETURN
-	Expr   *Expr
+	Expr   *Expr `json:",omitempty"`
 	SEMI   SEMI
 }
 
@@ -568,44 +582,44 @@ type Statement_BreakOption struct {
 type Statement_IfOption struct {
 	IF        IF
 	LPAREN    LPAREN
-	Expr      *Expr
+	Expr      *Expr `json:",omitempty"`
 	RPAREN    RPAREN
-	Statement *Statement
-	Else      *Else
+	Statement *Statement `json:",omitempty"`
+	Else      *Else      `json:",omitempty"`
 }
 
 type Statement_WhileOption struct {
 	WHILE     WHILE
 	LPAREN    LPAREN
-	Expr      *Expr
+	Expr      *Expr `json:",omitempty"`
 	RPAREN    RPAREN
-	Statement *Statement
+	Statement *Statement `json:",omitempty"`
 }
 
 type Statement_ForOption struct {
 	FOR       FOR
 	LPAREN    LPAREN
-	Expr0     *Expr
+	Expr0     *Expr `json:",omitempty"`
 	SEMI0     SEMI
-	Expr1     *Expr
+	Expr1     *Expr `json:",omitempty"`
 	SEMI1     SEMI
-	Expr2     *Expr
+	Expr2     *Expr `json:",omitempty"`
 	RPAREN    RPAREN
-	Statement *Statement
+	Statement *Statement `json:",omitempty"`
 }
 
 type Statement_SwitchOption struct {
 	SWITCH      SWITCH
 	LPAREN      LPAREN
-	Expr        *Expr
+	Expr        *Expr `json:",omitempty"`
 	RPAREN      RPAREN
 	LBRACE      LBRACE
-	SwitchCases []*SwitchCases
+	SwitchCases []*SwitchCases `json:",omitempty"`
 	RBRACE      RBRACE
 }
 
 type Statement_CompoundOption struct {
-	Block *Block
+	Block *Block `json:",omitempty"`
 }
 
 type StatementDeclarationType string
@@ -617,15 +631,15 @@ const (
 
 type StatementDeclaration struct {
 	Type StatementDeclarationType
-	S    *StatementDeclaration_SOption
-	D    *StatementDeclaration_DOption
+	S    *StatementDeclaration_SOption `json:",omitempty"`
+	D    *StatementDeclaration_DOption `json:",omitempty"`
 }
 type StatementDeclaration_SOption struct {
-	Statement *Statement
+	Statement *Statement `json:",omitempty"`
 }
 
 type StatementDeclaration_DOption struct {
-	Declaration *Declaration
+	Declaration *Declaration `json:",omitempty"`
 }
 
 type SubExprType string
@@ -643,59 +657,59 @@ const (
 
 type SubExpr struct {
 	Type      SubExprType
-	Value     *SubExpr_ValueOption
-	Variable  *SubExpr_VariableOption
-	Sizeof    *SubExpr_SizeofOption
-	Parens    *SubExpr_ParensOption
-	Deref     *SubExpr_DerefOption
-	AddressOf *SubExpr_AddressOfOption
-	FuncCall  *SubExpr_FuncCallOption
-	Cast      *SubExpr_CastOption
+	Value     *SubExpr_ValueOption     `json:",omitempty"`
+	Variable  *SubExpr_VariableOption  `json:",omitempty"`
+	Sizeof    *SubExpr_SizeofOption    `json:",omitempty"`
+	Parens    *SubExpr_ParensOption    `json:",omitempty"`
+	Deref     *SubExpr_DerefOption     `json:",omitempty"`
+	AddressOf *SubExpr_AddressOfOption `json:",omitempty"`
+	FuncCall  *SubExpr_FuncCallOption  `json:",omitempty"`
+	Cast      *SubExpr_CastOption      `json:",omitempty"`
 }
 type SubExpr_ValueOption struct {
-	Value *Value
+	Value *Value `json:",omitempty"`
 }
 
 type SubExpr_VariableOption struct {
-	SubVariableAccess      *SubVariableAccess
-	InnerSubVariableAccess []*InnerSubVariableAccess
+	SubVariableAccess      *SubVariableAccess        `json:",omitempty"`
+	InnerSubVariableAccess []*InnerSubVariableAccess `json:",omitempty"`
 }
 
 type SubExpr_SizeofOption struct {
-	SIZEOF            SIZEOF
-	LPAREN            LPAREN
-	ParameterisedType *ParameterisedType
-	RPAREN            RPAREN
+	SIZEOF     SIZEOF
+	LPAREN     LPAREN
+	SizeofArgs *SizeofArgs `json:",omitempty"`
+	RPAREN     RPAREN
 }
 
 type SubExpr_ParensOption struct {
 	LPAREN LPAREN
-	Expr   *Expr
+	Expr   *Expr `json:",omitempty"`
 	RPAREN RPAREN
 }
 
 type SubExpr_DerefOption struct {
 	ASTERISKS ASTERISKS
-	Expr      *Expr
+	Expr      *Expr `json:",omitempty"`
 }
 
 type SubExpr_AddressOfOption struct {
 	AMPERSAND AMPERSAND
-	Expr      *Expr
+	Expr      *Expr `json:",omitempty"`
 }
 
 type SubExpr_FuncCallOption struct {
 	IDEN   IDEN
 	LPAREN LPAREN
-	Params *Params
+	Params *Params `json:",omitempty"`
 	RPAREN RPAREN
 }
 
 type SubExpr_CastOption struct {
 	LPAREN            LPAREN
-	ParameterisedType *ParameterisedType
+	ParameterisedType *ParameterisedType `json:",omitempty"`
 	RPAREN            RPAREN
-	Expr              *Expr
+	Expr              *Expr `json:",omitempty"`
 }
 
 type SubVariableAccessType string
@@ -706,11 +720,11 @@ const (
 
 type SubVariableAccess struct {
 	Type SubVariableAccessType
-	V    *SubVariableAccess_VOption
+	V    *SubVariableAccess_VOption `json:",omitempty"`
 }
 type SubVariableAccess_VOption struct {
 	IDEN             IDEN
-	ArrayIndexAccess []*ArrayIndexAccess
+	ArrayIndexAccess []*ArrayIndexAccess `json:",omitempty"`
 }
 
 type SwitchCasesType string
@@ -721,13 +735,13 @@ const (
 
 type SwitchCases struct {
 	Type SwitchCasesType
-	C    *SwitchCases_COption
+	C    *SwitchCases_COption `json:",omitempty"`
 }
 type SwitchCases_COption struct {
 	CASE      CASE
-	Expr      *Expr
+	Expr      *Expr `json:",omitempty"`
 	COLON     COLON
-	Statement []*Statement
+	Statement []*Statement `json:",omitempty"`
 }
 
 type TypeType string
@@ -740,17 +754,19 @@ const (
 	TypeTypeCustom      TypeType = "custom"
 	TypeTypeStruct      TypeType = "struct"
 	TypeTypeConst       TypeType = "const"
+	TypeTypeLong        TypeType = "long"
 )
 
 type Type struct {
 	Type        TypeType
-	Int         *Type_IntOption
-	UnsignedInt *Type_UnsignedIntOption
-	Char        *Type_CharOption
-	Void        *Type_VoidOption
-	Custom      *Type_CustomOption
-	Struct      *Type_StructOption
-	Const       *Type_ConstOption
+	Int         *Type_IntOption         `json:",omitempty"`
+	UnsignedInt *Type_UnsignedIntOption `json:",omitempty"`
+	Char        *Type_CharOption        `json:",omitempty"`
+	Void        *Type_VoidOption        `json:",omitempty"`
+	Custom      *Type_CustomOption      `json:",omitempty"`
+	Struct      *Type_StructOption      `json:",omitempty"`
+	Const       *Type_ConstOption       `json:",omitempty"`
+	Long        *Type_LongOption        `json:",omitempty"`
 }
 type Type_IntOption struct {
 	INT_TYPE INT_TYPE
@@ -780,7 +796,12 @@ type Type_StructOption struct {
 
 type Type_ConstOption struct {
 	CONST CONST
-	Type  *Type
+	Type  *Type `json:",omitempty"`
+}
+
+type Type_LongOption struct {
+	LONG     LONG
+	INT_TYPE INT_TYPE
 }
 
 type TypeArgsType string
@@ -792,16 +813,16 @@ const (
 
 type TypeArgs struct {
 	Type    TypeArgsType
-	Pointer *TypeArgs_PointerOption
-	Array   *TypeArgs_ArrayOption
+	Pointer *TypeArgs_PointerOption `json:",omitempty"`
+	Array   *TypeArgs_ArrayOption   `json:",omitempty"`
 }
 type TypeArgs_PointerOption struct {
 	ASTERISKS ASTERISKS
-	TypeArgs  *TypeArgs
+	TypeArgs  *TypeArgs `json:",omitempty"`
 }
 
 type TypeArgs_ArrayOption struct {
-	ArrayIndexDef []*ArrayIndexDef
+	ArrayIndexDef []*ArrayIndexDef `json:",omitempty"`
 }
 
 type ValueType string
@@ -815,10 +836,10 @@ const (
 
 type Value struct {
 	Type    ValueType
-	Int     *Value_IntOption
-	Str     *Value_StrOption
-	Char    *Value_CharOption
-	CompLit *Value_CompLitOption
+	Int     *Value_IntOption     `json:",omitempty"`
+	Str     *Value_StrOption     `json:",omitempty"`
+	Char    *Value_CharOption    `json:",omitempty"`
+	CompLit *Value_CompLitOption `json:",omitempty"`
 }
 type Value_IntOption struct {
 	NUM NUM
@@ -834,11 +855,11 @@ type Value_CharOption struct {
 
 type Value_CompLitOption struct {
 	LPAREN        LPAREN
-	Type          *Type
-	ArrayIndexDef []*ArrayIndexDef
+	Type          *Type            `json:",omitempty"`
+	ArrayIndexDef []*ArrayIndexDef `json:",omitempty"`
 	RPAREN        RPAREN
 	LBRACE        LBRACE
-	CompEntries   *CompEntries
+	CompEntries   *CompEntries `json:",omitempty"`
 	RBRACE        RBRACE
 }
 
@@ -850,11 +871,11 @@ const (
 
 type VarDec struct {
 	Type   VarDecType
-	VarDec *VarDec_VarDecOption
+	VarDec *VarDec_VarDecOption `json:",omitempty"`
 }
 type VarDec_VarDecOption struct {
-	Type        *Type
-	VariableDef *VariableDef
+	Type        *Type        `json:",omitempty"`
+	VariableDef *VariableDef `json:",omitempty"`
 }
 
 type VarDecColonType string
@@ -865,10 +886,10 @@ const (
 
 type VarDecColon struct {
 	Type VarDecColonType
-	C    *VarDecColon_COption
+	C    *VarDecColon_COption `json:",omitempty"`
 }
 type VarDecColon_COption struct {
-	VarDec *VarDec
+	VarDec *VarDec `json:",omitempty"`
 	SEMI   SEMI
 }
 
@@ -881,17 +902,17 @@ const (
 
 type VariableDef struct {
 	Type     VariableDefType
-	Pointer  *VariableDef_PointerOption
-	Variable *VariableDef_VariableOption
+	Pointer  *VariableDef_PointerOption  `json:",omitempty"`
+	Variable *VariableDef_VariableOption `json:",omitempty"`
 }
 type VariableDef_PointerOption struct {
 	ASTERISKS   ASTERISKS
-	VariableDef *VariableDef
+	VariableDef *VariableDef `json:",omitempty"`
 }
 
 type VariableDef_VariableOption struct {
 	IDEN          IDEN
-	ArrayIndexDef []*ArrayIndexDef
+	ArrayIndexDef []*ArrayIndexDef `json:",omitempty"`
 }
 
 type AMPERSAND string
@@ -915,6 +936,7 @@ type IF string
 type INT_TYPE string
 type LBRACE string
 type LESS_THAN string
+type LONG string
 type LPAREN string
 type LSQUARE string
 type LTE string
