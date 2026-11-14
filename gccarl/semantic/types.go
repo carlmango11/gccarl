@@ -2,6 +2,7 @@ package semantic
 
 import (
 	"fmt"
+	"strings"
 )
 
 type (
@@ -386,6 +387,33 @@ func (e *Expr) ConstantValue() int64 {
 	}
 
 	panic("not constant")
+}
+
+func (e *Expr) String() string {
+	var s strings.Builder
+
+	switch {
+	case e.Assign != nil:
+		s.WriteString("assign")
+	case e.Deref != nil:
+		s.WriteString("deref")
+	case e.Numeric != nil:
+		s.WriteString("numeric")
+	case e.FuncCall != nil:
+		s.WriteString("funcCall")
+	case e.Cast != nil:
+		s.WriteString("cast")
+	case e.Literal != nil:
+		s.WriteString("literal")
+	case e.Var != nil:
+		s.WriteString("var")
+	case e.Index != nil:
+		s.WriteString("index")
+	default:
+		s.WriteString(fmt.Sprintf("unlisted"))
+	}
+
+	return s.String()
 }
 
 func (e *Expr) Writeable() bool {

@@ -258,6 +258,8 @@ func fieldNameIndex(typ semantic.Type, names []semantic.FieldName) int {
 }
 
 func (c *Compiler) compileAssign(instrs *Instrs, to, e *semantic.Expr) (Location, error) {
+	instrs.addComment("START assign: %v = %v", to, e)
+
 	if to.Deref != nil {
 		panic("handle deref")
 	}
@@ -299,6 +301,8 @@ func (c *Compiler) compileExprToReg(instrs *Instrs, e *semantic.Expr) (Register,
 }
 
 func (c *Compiler) compileExpr(instrs *Instrs, e *semantic.Expr) (Location, error) {
+	instrs.addComment("COMPILE expr: %v", e.String())
+
 	switch {
 	case e.Assign != nil:
 		return c.compileAssign(instrs, e.Assign.To, e.Assign.Expr)

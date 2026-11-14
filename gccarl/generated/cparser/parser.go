@@ -43,6 +43,7 @@ var TokenDefinitions = []*tokens.TokenDef{
 	{Name: "PLUSPLUS", Literal: "++"},
 	{Name: "PLUS", Literal: "+"},
 	{Name: "PLUS_EQUALS", Literal: "+="},
+	{Name: "MINUS_EQUALS", Literal: "-="},
 	{Name: "MINUS", Literal: "-"},
 	{Name: "FSLASH", Literal: "/"},
 	{Name: "BSLASH", Literal: "\\"},

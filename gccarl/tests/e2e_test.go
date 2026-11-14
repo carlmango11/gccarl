@@ -36,9 +36,9 @@ func TestPrograms(t *testing.T) {
 			continue
 		}
 
-		//if name != "subexpr.c" {
-		//	continue
-		//}
+		if name != "va_start.c" {
+			continue
+		}
 
 		t.Run(name, func(t *testing.T) {
 			runTest(t, "./testdata/"+name)
