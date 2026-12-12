@@ -55,6 +55,8 @@ var TokenDefinitions = []*tokens.TokenDef{
 	{Name: "THREE_FULL_STOPS", Literal: "..."},
 	{Name: "RETURN", Literal: "return"},
 	{Name: "BREAK", Literal: "break"},
+	{Name: "DEFAULT", Literal: "default"},
+	{Name: "CONTINUE", Literal: "continue"},
 	{Name: "IF", Literal: "if"},
 	{Name: "ELSE", Literal: "else"},
 	{Name: "WHILE", Literal: "while"},
@@ -90,7 +92,7 @@ func Parse(reader tokens.Reader) (*Main, error) {
 		p.tokens = append(p.tokens, token)
 	}
 	var trees []*Main
-	for _, match := range p.parseMain(0) {
+	for _, match := range p.parseMain(0, nil) {
 		if match.end != len(p.tokens) {
 			p.expect(match.end, "end of input")
 			continue
@@ -128,66 +130,104 @@ func Parse(reader tokens.Reader) (*Main, error) {
 	return nil, fmt.Errorf("%s", message)
 }
 
+// Bucket history is immutable: each capture extends only its own pathway.
+type bucketEntry struct {
+	bucket   string
+	value    string
+	previous *bucketEntry
+}
+
+type parseKey struct {
+	pos     int
+	buckets *bucketEntry
+}
+
 type parseMatch[T any] struct {
-	value T
-	end   int
+	value   T
+	end     int
+	buckets *bucketEntry
 }
 
 func (p *parseState) expect(pos int, name string) {
 	if pos < p.farthest {
 		return
 	}
+
 	if pos > p.farthest || p.expected == nil {
 		p.farthest = pos
 		p.expected = map[string]bool{}
 	}
+
 	p.expected[name] = true
 }
 
-func matchToken[T ~string](p *parseState, pos int, name tokens.Name) []parseMatch[T] {
+func matchToken[T ~string](p *parseState, pos int, buckets *bucketEntry, name tokens.Name, capture string) []parseMatch[T] {
 	if pos == len(p.tokens) || p.tokens[pos].Name != name {
 		p.expect(pos, string(name))
 		return nil
 	}
-	return []parseMatch[T]{{value: T(p.tokens[pos].Val), end: pos + 1}}
+
+	value := p.tokens[pos].Val
+	if capture != "" {
+		buckets = &bucketEntry{bucket: capture, value: value, previous: buckets}
+	}
+
+	return []parseMatch[T]{{value: T(value), end: pos + 1, buckets: buckets}}
 }
 
-func extendMatches[S, T any](states []parseMatch[S], parse func(int) []parseMatch[T], assign func(*S, T)) []parseMatch[S] {
-	var next []parseMatch[S]
-	for _, state := range states {
-		for _, child := range parse(state.end) {
-			value := state.value
-			assign(&value, child.value)
-			next = append(next, parseMatch[S]{value: value, end: child.end})
+func matchBucket(p *parseState, pos int, buckets *bucketEntry, bucket string) []parseMatch[string] {
+	if pos < len(p.tokens) {
+		for entry := buckets; entry != nil; entry = entry.previous {
+			if entry.bucket == bucket && entry.value == p.tokens[pos].Val {
+				return []parseMatch[string]{{value: p.tokens[pos].Val, end: pos + 1, buckets: buckets}}
+			}
 		}
 	}
+
+	p.expect(pos, "#"+bucket)
+	return nil
+}
+
+func extendMatches[S, T any](states []parseMatch[S], parse func(int, *bucketEntry) []parseMatch[T], assign func(*S, T)) []parseMatch[S] {
+	var next []parseMatch[S]
+	for _, state := range states {
+		for _, child := range parse(state.end, state.buckets) {
+			value := state.value
+			assign(&value, child.value)
+			next = append(next, parseMatch[S]{value: value, end: child.end, buckets: child.buckets})
+		}
+	}
+
 	return next
 }
 
-func optionalMatch[T any](parse func(int) []parseMatch[T]) func(int) []parseMatch[T] {
-	return func(pos int) []parseMatch[T] {
+func optionalMatch[T any](parse func(int, *bucketEntry) []parseMatch[T]) func(int, *bucketEntry) []parseMatch[T] {
+	return func(pos int, buckets *bucketEntry) []parseMatch[T] {
 		var zero T
-		return append(parse(pos), parseMatch[T]{value: zero, end: pos})
+		return append(parse(pos, buckets), parseMatch[T]{value: zero, end: pos, buckets: buckets})
 	}
 }
 
-func repeatedMatches[T any](parse func(int) []parseMatch[T], minimum int) func(int) []parseMatch[[]T] {
-	return func(pos int) []parseMatch[[]T] {
-		states := []parseMatch[[]T]{{end: pos}}
+func repeatedMatches[T any](parse func(int, *bucketEntry) []parseMatch[T], minimum int) func(int, *bucketEntry) []parseMatch[[]T] {
+	return func(pos int, buckets *bucketEntry) []parseMatch[[]T] {
+		states := []parseMatch[[]T]{{end: pos, buckets: buckets}}
 		var matches []parseMatch[[]T]
 		for count := 0; len(states) > 0; count++ {
 			if count >= minimum {
 				matches = append(matches, states...)
 			}
+
 			var next []parseMatch[[]T]
 			for _, state := range states {
-				for _, child := range parse(state.end) {
+				for _, child := range parse(state.end, state.buckets) {
 					values := append(append([]T(nil), state.value...), child.value)
-					next = append(next, parseMatch[[]T]{value: values, end: child.end})
+					next = append(next, parseMatch[[]T]{value: values, end: child.end, buckets: child.buckets})
 				}
 			}
+
 			states = next
 		}
+
 		return matches
 	}
 }
@@ -196,1245 +236,1669 @@ type parseState struct {
 	tokens                      []*tokens.Token
 	farthest                    int
 	expected                    map[string]bool
-	cacheArrayEntries           map[int][]parseMatch[*ArrayEntries]
-	cacheArrayIndexAccess       map[int][]parseMatch[*ArrayIndexAccess]
-	cacheArrayIndexDef          map[int][]parseMatch[*ArrayIndexDef]
-	cacheBlock                  map[int][]parseMatch[*Block]
-	cacheCommaCompEntry         map[int][]parseMatch[*CommaCompEntry]
-	cacheCommaExpr              map[int][]parseMatch[*CommaExpr]
-	cacheCommaParamDef          map[int][]parseMatch[*CommaParamDef]
-	cacheCompEntries            map[int][]parseMatch[*CompEntries]
-	cacheCompEntry              map[int][]parseMatch[*CompEntry]
-	cacheCompExpr               map[int][]parseMatch[*CompExpr]
-	cacheDecAssign              map[int][]parseMatch[*DecAssign]
-	cacheDecDef                 map[int][]parseMatch[*DecDef]
-	cacheDeclaration            map[int][]parseMatch[*Declaration]
-	cacheElse                   map[int][]parseMatch[*Else]
-	cacheEntryLabelField        map[int][]parseMatch[*EntryLabelField]
-	cacheExpr                   map[int][]parseMatch[*Expr]
-	cacheInitialiser            map[int][]parseMatch[*Initialiser]
-	cacheInnerSubVariableAccess map[int][]parseMatch[*InnerSubVariableAccess]
-	cacheMain                   map[int][]parseMatch[*Main]
-	cacheOperator               map[int][]parseMatch[*Operator]
-	cacheParamDef               map[int][]parseMatch[*ParamDef]
-	cacheParameterisedType      map[int][]parseMatch[*ParameterisedType]
-	cacheParams                 map[int][]parseMatch[*Params]
-	cacheParamsDef              map[int][]parseMatch[*ParamsDef]
-	cacheSizeofArgs             map[int][]parseMatch[*SizeofArgs]
-	cacheStatement              map[int][]parseMatch[*Statement]
-	cacheStatementDeclaration   map[int][]parseMatch[*StatementDeclaration]
-	cacheSubExpr                map[int][]parseMatch[*SubExpr]
-	cacheSubVariableAccess      map[int][]parseMatch[*SubVariableAccess]
-	cacheSwitchCases            map[int][]parseMatch[*SwitchCases]
-	cacheType                   map[int][]parseMatch[*Type]
-	cacheTypeArgs               map[int][]parseMatch[*TypeArgs]
-	cacheValue                  map[int][]parseMatch[*Value]
-	cacheVarDec                 map[int][]parseMatch[*VarDec]
-	cacheVarDecColon            map[int][]parseMatch[*VarDecColon]
-	cacheVariableDef            map[int][]parseMatch[*VariableDef]
+	cacheArrayEntries           map[parseKey][]parseMatch[*ArrayEntries]
+	cacheArrayIndexAccess       map[parseKey][]parseMatch[*ArrayIndexAccess]
+	cacheArrayIndexDef          map[parseKey][]parseMatch[*ArrayIndexDef]
+	cacheBlock                  map[parseKey][]parseMatch[*Block]
+	cacheCommaCompEntry         map[parseKey][]parseMatch[*CommaCompEntry]
+	cacheCommaExpr              map[parseKey][]parseMatch[*CommaExpr]
+	cacheCommaParamDef          map[parseKey][]parseMatch[*CommaParamDef]
+	cacheCompEntries            map[parseKey][]parseMatch[*CompEntries]
+	cacheCompEntry              map[parseKey][]parseMatch[*CompEntry]
+	cacheCompExpr               map[parseKey][]parseMatch[*CompExpr]
+	cacheDecAssign              map[parseKey][]parseMatch[*DecAssign]
+	cacheDecDef                 map[parseKey][]parseMatch[*DecDef]
+	cacheDeclaration            map[parseKey][]parseMatch[*Declaration]
+	cacheElse                   map[parseKey][]parseMatch[*Else]
+	cacheEntryLabelField        map[parseKey][]parseMatch[*EntryLabelField]
+	cacheExpr                   map[parseKey][]parseMatch[*Expr]
+	cacheInitialiser            map[parseKey][]parseMatch[*Initialiser]
+	cacheInnerSubVariableAccess map[parseKey][]parseMatch[*InnerSubVariableAccess]
+	cacheMain                   map[parseKey][]parseMatch[*Main]
+	cacheOperator               map[parseKey][]parseMatch[*Operator]
+	cacheParamDef               map[parseKey][]parseMatch[*ParamDef]
+	cacheParameterisedType      map[parseKey][]parseMatch[*ParameterisedType]
+	cacheParams                 map[parseKey][]parseMatch[*Params]
+	cacheParamsDef              map[parseKey][]parseMatch[*ParamsDef]
+	cacheSizeofArgs             map[parseKey][]parseMatch[*SizeofArgs]
+	cacheStatement              map[parseKey][]parseMatch[*Statement]
+	cacheStatementDeclaration   map[parseKey][]parseMatch[*StatementDeclaration]
+	cacheSubExpr                map[parseKey][]parseMatch[*SubExpr]
+	cacheSubVariableAccess      map[parseKey][]parseMatch[*SubVariableAccess]
+	cacheSwitchCases            map[parseKey][]parseMatch[*SwitchCases]
+	cacheType                   map[parseKey][]parseMatch[*Type]
+	cacheTypeArgs               map[parseKey][]parseMatch[*TypeArgs]
+	cacheTypedefVariableDef     map[parseKey][]parseMatch[*TypedefVariableDef]
+	cacheValue                  map[parseKey][]parseMatch[*Value]
+	cacheVarDec                 map[parseKey][]parseMatch[*VarDec]
+	cacheVarDecColon            map[parseKey][]parseMatch[*VarDecColon]
+	cacheVariableDef            map[parseKey][]parseMatch[*VariableDef]
 }
 
-func (p *parseState) parseArrayEntries(pos int) []parseMatch[*ArrayEntries] {
-	if matches, ok := p.cacheArrayEntries[pos]; ok {
+func (p *parseState) parseArrayEntries(pos int, buckets *bucketEntry) []parseMatch[*ArrayEntries] {
+	key := parseKey{pos: pos, buckets: buckets}
+
+	if matches, ok := p.cacheArrayEntries[key]; ok {
 		return matches
 	}
+
 	var matches []parseMatch[*ArrayEntries]
 	{
-		states := []parseMatch[ArrayEntries_EntriesOption]{{end: pos}}
+		states := []parseMatch[ArrayEntries_EntriesOption]{{end: pos, buckets: buckets}}
 		states = extendMatches(states, p.parseExpr, func(value *ArrayEntries_EntriesOption, child *Expr) { value.Expr = child })
 		states = extendMatches(states, repeatedMatches(p.parseCommaExpr, 0), func(value *ArrayEntries_EntriesOption, child []*CommaExpr) { value.CommaExpr = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*ArrayEntries]{value: &ArrayEntries{Type: ArrayEntriesTypeEntries, Entries: &value}, end: state.end})
+			matches = append(matches, parseMatch[*ArrayEntries]{value: &ArrayEntries{Type: ArrayEntriesTypeEntries, Entries: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	if p.cacheArrayEntries == nil {
-		p.cacheArrayEntries = map[int][]parseMatch[*ArrayEntries]{}
+		p.cacheArrayEntries = map[parseKey][]parseMatch[*ArrayEntries]{}
 	}
-	p.cacheArrayEntries[pos] = matches
+
+	p.cacheArrayEntries[key] = matches
 	return matches
 }
-func (p *parseState) parseArrayIndexAccess(pos int) []parseMatch[*ArrayIndexAccess] {
-	if matches, ok := p.cacheArrayIndexAccess[pos]; ok {
+func (p *parseState) parseArrayIndexAccess(pos int, buckets *bucketEntry) []parseMatch[*ArrayIndexAccess] {
+	key := parseKey{pos: pos, buckets: buckets}
+
+	if matches, ok := p.cacheArrayIndexAccess[key]; ok {
 		return matches
 	}
+
 	var matches []parseMatch[*ArrayIndexAccess]
 	{
-		states := []parseMatch[ArrayIndexAccess_ArrayIndexOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[LSQUARE] { return matchToken[LSQUARE](p, pos, "LSQUARE") }, func(value *ArrayIndexAccess_ArrayIndexOption, child LSQUARE) { value.LSQUARE = child })
+		states := []parseMatch[ArrayIndexAccess_ArrayIndexOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[LSQUARE] {
+			return matchToken[LSQUARE](p, pos, buckets, "LSQUARE", "")
+		}, func(value *ArrayIndexAccess_ArrayIndexOption, child LSQUARE) { value.LSQUARE = child })
 		states = extendMatches(states, p.parseExpr, func(value *ArrayIndexAccess_ArrayIndexOption, child *Expr) { value.Expr = child })
-		states = extendMatches(states, func(pos int) []parseMatch[RSQUARE] { return matchToken[RSQUARE](p, pos, "RSQUARE") }, func(value *ArrayIndexAccess_ArrayIndexOption, child RSQUARE) { value.RSQUARE = child })
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[RSQUARE] {
+			return matchToken[RSQUARE](p, pos, buckets, "RSQUARE", "")
+		}, func(value *ArrayIndexAccess_ArrayIndexOption, child RSQUARE) { value.RSQUARE = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*ArrayIndexAccess]{value: &ArrayIndexAccess{Type: ArrayIndexAccessTypeArrayIndex, ArrayIndex: &value}, end: state.end})
+			matches = append(matches, parseMatch[*ArrayIndexAccess]{value: &ArrayIndexAccess{Type: ArrayIndexAccessTypeArrayIndex, ArrayIndex: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	if p.cacheArrayIndexAccess == nil {
-		p.cacheArrayIndexAccess = map[int][]parseMatch[*ArrayIndexAccess]{}
+		p.cacheArrayIndexAccess = map[parseKey][]parseMatch[*ArrayIndexAccess]{}
 	}
-	p.cacheArrayIndexAccess[pos] = matches
+
+	p.cacheArrayIndexAccess[key] = matches
 	return matches
 }
-func (p *parseState) parseArrayIndexDef(pos int) []parseMatch[*ArrayIndexDef] {
-	if matches, ok := p.cacheArrayIndexDef[pos]; ok {
+func (p *parseState) parseArrayIndexDef(pos int, buckets *bucketEntry) []parseMatch[*ArrayIndexDef] {
+	key := parseKey{pos: pos, buckets: buckets}
+
+	if matches, ok := p.cacheArrayIndexDef[key]; ok {
 		return matches
 	}
+
 	var matches []parseMatch[*ArrayIndexDef]
 	{
-		states := []parseMatch[ArrayIndexDef_ArrayIndexOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[LSQUARE] { return matchToken[LSQUARE](p, pos, "LSQUARE") }, func(value *ArrayIndexDef_ArrayIndexOption, child LSQUARE) { value.LSQUARE = child })
-		states = extendMatches(states, optionalMatch(func(pos int) []parseMatch[NUM] { return matchToken[NUM](p, pos, "NUM") }), func(value *ArrayIndexDef_ArrayIndexOption, child NUM) { value.NUM = child })
-		states = extendMatches(states, func(pos int) []parseMatch[RSQUARE] { return matchToken[RSQUARE](p, pos, "RSQUARE") }, func(value *ArrayIndexDef_ArrayIndexOption, child RSQUARE) { value.RSQUARE = child })
+		states := []parseMatch[ArrayIndexDef_ArrayIndexOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[LSQUARE] {
+			return matchToken[LSQUARE](p, pos, buckets, "LSQUARE", "")
+		}, func(value *ArrayIndexDef_ArrayIndexOption, child LSQUARE) { value.LSQUARE = child })
+		states = extendMatches(states, optionalMatch(func(pos int, buckets *bucketEntry) []parseMatch[NUM] {
+			return matchToken[NUM](p, pos, buckets, "NUM", "")
+		}), func(value *ArrayIndexDef_ArrayIndexOption, child NUM) { value.NUM = child })
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[RSQUARE] {
+			return matchToken[RSQUARE](p, pos, buckets, "RSQUARE", "")
+		}, func(value *ArrayIndexDef_ArrayIndexOption, child RSQUARE) { value.RSQUARE = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*ArrayIndexDef]{value: &ArrayIndexDef{Type: ArrayIndexDefTypeArrayIndex, ArrayIndex: &value}, end: state.end})
+			matches = append(matches, parseMatch[*ArrayIndexDef]{value: &ArrayIndexDef{Type: ArrayIndexDefTypeArrayIndex, ArrayIndex: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	if p.cacheArrayIndexDef == nil {
-		p.cacheArrayIndexDef = map[int][]parseMatch[*ArrayIndexDef]{}
+		p.cacheArrayIndexDef = map[parseKey][]parseMatch[*ArrayIndexDef]{}
 	}
-	p.cacheArrayIndexDef[pos] = matches
+
+	p.cacheArrayIndexDef[key] = matches
 	return matches
 }
-func (p *parseState) parseBlock(pos int) []parseMatch[*Block] {
-	if matches, ok := p.cacheBlock[pos]; ok {
+func (p *parseState) parseBlock(pos int, buckets *bucketEntry) []parseMatch[*Block] {
+	key := parseKey{pos: pos, buckets: buckets}
+
+	if matches, ok := p.cacheBlock[key]; ok {
 		return matches
 	}
+
 	var matches []parseMatch[*Block]
 	{
-		states := []parseMatch[Block_BlockOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[LBRACE] { return matchToken[LBRACE](p, pos, "LBRACE") }, func(value *Block_BlockOption, child LBRACE) { value.LBRACE = child })
+		states := []parseMatch[Block_BlockOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[LBRACE] {
+			return matchToken[LBRACE](p, pos, buckets, "LBRACE", "")
+		}, func(value *Block_BlockOption, child LBRACE) { value.LBRACE = child })
 		states = extendMatches(states, repeatedMatches(p.parseStatementDeclaration, 0), func(value *Block_BlockOption, child []*StatementDeclaration) { value.StatementDeclaration = child })
-		states = extendMatches(states, func(pos int) []parseMatch[RBRACE] { return matchToken[RBRACE](p, pos, "RBRACE") }, func(value *Block_BlockOption, child RBRACE) { value.RBRACE = child })
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[RBRACE] {
+			return matchToken[RBRACE](p, pos, buckets, "RBRACE", "")
+		}, func(value *Block_BlockOption, child RBRACE) { value.RBRACE = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*Block]{value: &Block{Type: BlockTypeBlock, Block: &value}, end: state.end})
+			matches = append(matches, parseMatch[*Block]{value: &Block{Type: BlockTypeBlock, Block: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	if p.cacheBlock == nil {
-		p.cacheBlock = map[int][]parseMatch[*Block]{}
+		p.cacheBlock = map[parseKey][]parseMatch[*Block]{}
 	}
-	p.cacheBlock[pos] = matches
+
+	p.cacheBlock[key] = matches
 	return matches
 }
-func (p *parseState) parseCommaCompEntry(pos int) []parseMatch[*CommaCompEntry] {
-	if matches, ok := p.cacheCommaCompEntry[pos]; ok {
+func (p *parseState) parseCommaCompEntry(pos int, buckets *bucketEntry) []parseMatch[*CommaCompEntry] {
+	key := parseKey{pos: pos, buckets: buckets}
+
+	if matches, ok := p.cacheCommaCompEntry[key]; ok {
 		return matches
 	}
+
 	var matches []parseMatch[*CommaCompEntry]
 	{
-		states := []parseMatch[CommaCompEntry_EOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[COMMA] { return matchToken[COMMA](p, pos, "COMMA") }, func(value *CommaCompEntry_EOption, child COMMA) { value.COMMA = child })
+		states := []parseMatch[CommaCompEntry_EOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[COMMA] {
+			return matchToken[COMMA](p, pos, buckets, "COMMA", "")
+		}, func(value *CommaCompEntry_EOption, child COMMA) { value.COMMA = child })
 		states = extendMatches(states, p.parseCompEntry, func(value *CommaCompEntry_EOption, child *CompEntry) { value.CompEntry = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*CommaCompEntry]{value: &CommaCompEntry{Type: CommaCompEntryTypeE, E: &value}, end: state.end})
+			matches = append(matches, parseMatch[*CommaCompEntry]{value: &CommaCompEntry{Type: CommaCompEntryTypeE, E: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	if p.cacheCommaCompEntry == nil {
-		p.cacheCommaCompEntry = map[int][]parseMatch[*CommaCompEntry]{}
+		p.cacheCommaCompEntry = map[parseKey][]parseMatch[*CommaCompEntry]{}
 	}
-	p.cacheCommaCompEntry[pos] = matches
+
+	p.cacheCommaCompEntry[key] = matches
 	return matches
 }
-func (p *parseState) parseCommaExpr(pos int) []parseMatch[*CommaExpr] {
-	if matches, ok := p.cacheCommaExpr[pos]; ok {
+func (p *parseState) parseCommaExpr(pos int, buckets *bucketEntry) []parseMatch[*CommaExpr] {
+	key := parseKey{pos: pos, buckets: buckets}
+
+	if matches, ok := p.cacheCommaExpr[key]; ok {
 		return matches
 	}
+
 	var matches []parseMatch[*CommaExpr]
 	{
-		states := []parseMatch[CommaExpr_CommaExprOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[COMMA] { return matchToken[COMMA](p, pos, "COMMA") }, func(value *CommaExpr_CommaExprOption, child COMMA) { value.COMMA = child })
+		states := []parseMatch[CommaExpr_CommaExprOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[COMMA] {
+			return matchToken[COMMA](p, pos, buckets, "COMMA", "")
+		}, func(value *CommaExpr_CommaExprOption, child COMMA) { value.COMMA = child })
 		states = extendMatches(states, p.parseExpr, func(value *CommaExpr_CommaExprOption, child *Expr) { value.Expr = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*CommaExpr]{value: &CommaExpr{Type: CommaExprTypeCommaExpr, CommaExpr: &value}, end: state.end})
+			matches = append(matches, parseMatch[*CommaExpr]{value: &CommaExpr{Type: CommaExprTypeCommaExpr, CommaExpr: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	if p.cacheCommaExpr == nil {
-		p.cacheCommaExpr = map[int][]parseMatch[*CommaExpr]{}
+		p.cacheCommaExpr = map[parseKey][]parseMatch[*CommaExpr]{}
 	}
-	p.cacheCommaExpr[pos] = matches
+
+	p.cacheCommaExpr[key] = matches
 	return matches
 }
-func (p *parseState) parseCommaParamDef(pos int) []parseMatch[*CommaParamDef] {
-	if matches, ok := p.cacheCommaParamDef[pos]; ok {
+func (p *parseState) parseCommaParamDef(pos int, buckets *bucketEntry) []parseMatch[*CommaParamDef] {
+	key := parseKey{pos: pos, buckets: buckets}
+
+	if matches, ok := p.cacheCommaParamDef[key]; ok {
 		return matches
 	}
+
 	var matches []parseMatch[*CommaParamDef]
 	{
-		states := []parseMatch[CommaParamDef_ParamOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[COMMA] { return matchToken[COMMA](p, pos, "COMMA") }, func(value *CommaParamDef_ParamOption, child COMMA) { value.COMMA = child })
+		states := []parseMatch[CommaParamDef_ParamOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[COMMA] {
+			return matchToken[COMMA](p, pos, buckets, "COMMA", "")
+		}, func(value *CommaParamDef_ParamOption, child COMMA) { value.COMMA = child })
 		states = extendMatches(states, p.parseParamDef, func(value *CommaParamDef_ParamOption, child *ParamDef) { value.ParamDef = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*CommaParamDef]{value: &CommaParamDef{Type: CommaParamDefTypeParam, Param: &value}, end: state.end})
+			matches = append(matches, parseMatch[*CommaParamDef]{value: &CommaParamDef{Type: CommaParamDefTypeParam, Param: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	if p.cacheCommaParamDef == nil {
-		p.cacheCommaParamDef = map[int][]parseMatch[*CommaParamDef]{}
+		p.cacheCommaParamDef = map[parseKey][]parseMatch[*CommaParamDef]{}
 	}
-	p.cacheCommaParamDef[pos] = matches
+
+	p.cacheCommaParamDef[key] = matches
 	return matches
 }
-func (p *parseState) parseCompEntries(pos int) []parseMatch[*CompEntries] {
-	if matches, ok := p.cacheCompEntries[pos]; ok {
+func (p *parseState) parseCompEntries(pos int, buckets *bucketEntry) []parseMatch[*CompEntries] {
+	key := parseKey{pos: pos, buckets: buckets}
+
+	if matches, ok := p.cacheCompEntries[key]; ok {
 		return matches
 	}
+
 	var matches []parseMatch[*CompEntries]
 	{
-		states := []parseMatch[CompEntries_EntriesOption]{{end: pos}}
+		states := []parseMatch[CompEntries_EntriesOption]{{end: pos, buckets: buckets}}
 		states = extendMatches(states, p.parseCompEntry, func(value *CompEntries_EntriesOption, child *CompEntry) { value.CompEntry = child })
 		states = extendMatches(states, repeatedMatches(p.parseCommaCompEntry, 0), func(value *CompEntries_EntriesOption, child []*CommaCompEntry) { value.CommaCompEntry = child })
-		states = extendMatches(states, optionalMatch(func(pos int) []parseMatch[COMMA] { return matchToken[COMMA](p, pos, "COMMA") }), func(value *CompEntries_EntriesOption, child COMMA) { value.COMMA = child })
+		states = extendMatches(states, optionalMatch(func(pos int, buckets *bucketEntry) []parseMatch[COMMA] {
+			return matchToken[COMMA](p, pos, buckets, "COMMA", "")
+		}), func(value *CompEntries_EntriesOption, child COMMA) { value.COMMA = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*CompEntries]{value: &CompEntries{Type: CompEntriesTypeEntries, Entries: &value}, end: state.end})
+			matches = append(matches, parseMatch[*CompEntries]{value: &CompEntries{Type: CompEntriesTypeEntries, Entries: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	if p.cacheCompEntries == nil {
-		p.cacheCompEntries = map[int][]parseMatch[*CompEntries]{}
+		p.cacheCompEntries = map[parseKey][]parseMatch[*CompEntries]{}
 	}
-	p.cacheCompEntries[pos] = matches
+
+	p.cacheCompEntries[key] = matches
 	return matches
 }
-func (p *parseState) parseCompEntry(pos int) []parseMatch[*CompEntry] {
-	if matches, ok := p.cacheCompEntry[pos]; ok {
+func (p *parseState) parseCompEntry(pos int, buckets *bucketEntry) []parseMatch[*CompEntry] {
+	key := parseKey{pos: pos, buckets: buckets}
+
+	if matches, ok := p.cacheCompEntry[key]; ok {
 		return matches
 	}
+
 	var matches []parseMatch[*CompEntry]
 	{
-		states := []parseMatch[CompEntry_LabelledOption]{{end: pos}}
+		states := []parseMatch[CompEntry_LabelledOption]{{end: pos, buckets: buckets}}
 		states = extendMatches(states, repeatedMatches(p.parseEntryLabelField, 0), func(value *CompEntry_LabelledOption, child []*EntryLabelField) { value.EntryLabelField = child })
-		states = extendMatches(states, func(pos int) []parseMatch[EQUALS] { return matchToken[EQUALS](p, pos, "EQUALS") }, func(value *CompEntry_LabelledOption, child EQUALS) { value.EQUALS = child })
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[EQUALS] {
+			return matchToken[EQUALS](p, pos, buckets, "EQUALS", "")
+		}, func(value *CompEntry_LabelledOption, child EQUALS) { value.EQUALS = child })
 		states = extendMatches(states, p.parseInitialiser, func(value *CompEntry_LabelledOption, child *Initialiser) { value.Initialiser = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*CompEntry]{value: &CompEntry{Type: CompEntryTypeLabelled, Labelled: &value}, end: state.end})
+			matches = append(matches, parseMatch[*CompEntry]{value: &CompEntry{Type: CompEntryTypeLabelled, Labelled: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[CompEntry_AnonOption]{{end: pos}}
+		states := []parseMatch[CompEntry_AnonOption]{{end: pos, buckets: buckets}}
 		states = extendMatches(states, p.parseInitialiser, func(value *CompEntry_AnonOption, child *Initialiser) { value.Initialiser = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*CompEntry]{value: &CompEntry{Type: CompEntryTypeAnon, Anon: &value}, end: state.end})
+			matches = append(matches, parseMatch[*CompEntry]{value: &CompEntry{Type: CompEntryTypeAnon, Anon: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	if p.cacheCompEntry == nil {
-		p.cacheCompEntry = map[int][]parseMatch[*CompEntry]{}
+		p.cacheCompEntry = map[parseKey][]parseMatch[*CompEntry]{}
 	}
-	p.cacheCompEntry[pos] = matches
+
+	p.cacheCompEntry[key] = matches
 	return matches
 }
-func (p *parseState) parseCompExpr(pos int) []parseMatch[*CompExpr] {
-	if matches, ok := p.cacheCompExpr[pos]; ok {
+func (p *parseState) parseCompExpr(pos int, buckets *bucketEntry) []parseMatch[*CompExpr] {
+	key := parseKey{pos: pos, buckets: buckets}
+
+	if matches, ok := p.cacheCompExpr[key]; ok {
 		return matches
 	}
+
 	var matches []parseMatch[*CompExpr]
 	{
-		states := []parseMatch[CompExpr_CompExprOption]{{end: pos}}
+		states := []parseMatch[CompExpr_CompExprOption]{{end: pos, buckets: buckets}}
 		states = extendMatches(states, p.parseSubExpr, func(value *CompExpr_CompExprOption, child *SubExpr) { value.SubExpr = child })
 		states = extendMatches(states, p.parseOperator, func(value *CompExpr_CompExprOption, child *Operator) { value.Operator = child })
 		states = extendMatches(states, p.parseExpr, func(value *CompExpr_CompExprOption, child *Expr) { value.Expr = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*CompExpr]{value: &CompExpr{Type: CompExprTypeCompExpr, CompExpr: &value}, end: state.end})
+			matches = append(matches, parseMatch[*CompExpr]{value: &CompExpr{Type: CompExprTypeCompExpr, CompExpr: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[CompExpr_IncrOption]{{end: pos}}
+		states := []parseMatch[CompExpr_IncrOption]{{end: pos, buckets: buckets}}
 		states = extendMatches(states, p.parseSubExpr, func(value *CompExpr_IncrOption, child *SubExpr) { value.SubExpr = child })
-		states = extendMatches(states, func(pos int) []parseMatch[PLUSPLUS] { return matchToken[PLUSPLUS](p, pos, "PLUSPLUS") }, func(value *CompExpr_IncrOption, child PLUSPLUS) { value.PLUSPLUS = child })
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[PLUSPLUS] {
+			return matchToken[PLUSPLUS](p, pos, buckets, "PLUSPLUS", "")
+		}, func(value *CompExpr_IncrOption, child PLUSPLUS) { value.PLUSPLUS = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*CompExpr]{value: &CompExpr{Type: CompExprTypeIncr, Incr: &value}, end: state.end})
+			matches = append(matches, parseMatch[*CompExpr]{value: &CompExpr{Type: CompExprTypeIncr, Incr: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[CompExpr_DecrOption]{{end: pos}}
+		states := []parseMatch[CompExpr_DecrOption]{{end: pos, buckets: buckets}}
 		states = extendMatches(states, p.parseSubExpr, func(value *CompExpr_DecrOption, child *SubExpr) { value.SubExpr = child })
-		states = extendMatches(states, func(pos int) []parseMatch[MINUSMINUS] { return matchToken[MINUSMINUS](p, pos, "MINUSMINUS") }, func(value *CompExpr_DecrOption, child MINUSMINUS) { value.MINUSMINUS = child })
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[MINUSMINUS] {
+			return matchToken[MINUSMINUS](p, pos, buckets, "MINUSMINUS", "")
+		}, func(value *CompExpr_DecrOption, child MINUSMINUS) { value.MINUSMINUS = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*CompExpr]{value: &CompExpr{Type: CompExprTypeDecr, Decr: &value}, end: state.end})
+			matches = append(matches, parseMatch[*CompExpr]{value: &CompExpr{Type: CompExprTypeDecr, Decr: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	if p.cacheCompExpr == nil {
-		p.cacheCompExpr = map[int][]parseMatch[*CompExpr]{}
+		p.cacheCompExpr = map[parseKey][]parseMatch[*CompExpr]{}
 	}
-	p.cacheCompExpr[pos] = matches
+
+	p.cacheCompExpr[key] = matches
 	return matches
 }
-func (p *parseState) parseDecAssign(pos int) []parseMatch[*DecAssign] {
-	if matches, ok := p.cacheDecAssign[pos]; ok {
+func (p *parseState) parseDecAssign(pos int, buckets *bucketEntry) []parseMatch[*DecAssign] {
+	key := parseKey{pos: pos, buckets: buckets}
+
+	if matches, ok := p.cacheDecAssign[key]; ok {
 		return matches
 	}
+
 	var matches []parseMatch[*DecAssign]
 	{
-		states := []parseMatch[DecAssign_StandardOption]{{end: pos}}
+		states := []parseMatch[DecAssign_StandardOption]{{end: pos, buckets: buckets}}
 		states = extendMatches(states, p.parseType, func(value *DecAssign_StandardOption, child *Type) { value.Type = child })
 		states = extendMatches(states, p.parseVariableDef, func(value *DecAssign_StandardOption, child *VariableDef) { value.VariableDef = child })
-		states = extendMatches(states, func(pos int) []parseMatch[EQUALS] { return matchToken[EQUALS](p, pos, "EQUALS") }, func(value *DecAssign_StandardOption, child EQUALS) { value.EQUALS = child })
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[EQUALS] {
+			return matchToken[EQUALS](p, pos, buckets, "EQUALS", "")
+		}, func(value *DecAssign_StandardOption, child EQUALS) { value.EQUALS = child })
 		states = extendMatches(states, p.parseInitialiser, func(value *DecAssign_StandardOption, child *Initialiser) { value.Initialiser = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*DecAssign]{value: &DecAssign{Type: DecAssignTypeStandard, Standard: &value}, end: state.end})
+			matches = append(matches, parseMatch[*DecAssign]{value: &DecAssign{Type: DecAssignTypeStandard, Standard: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	if p.cacheDecAssign == nil {
-		p.cacheDecAssign = map[int][]parseMatch[*DecAssign]{}
+		p.cacheDecAssign = map[parseKey][]parseMatch[*DecAssign]{}
 	}
-	p.cacheDecAssign[pos] = matches
+
+	p.cacheDecAssign[key] = matches
 	return matches
 }
-func (p *parseState) parseDecDef(pos int) []parseMatch[*DecDef] {
-	if matches, ok := p.cacheDecDef[pos]; ok {
+func (p *parseState) parseDecDef(pos int, buckets *bucketEntry) []parseMatch[*DecDef] {
+	key := parseKey{pos: pos, buckets: buckets}
+
+	if matches, ok := p.cacheDecDef[key]; ok {
 		return matches
 	}
+
 	var matches []parseMatch[*DecDef]
 	{
-		states := []parseMatch[DecDef_FuncDefOption]{{end: pos}}
+		states := []parseMatch[DecDef_FuncDefOption]{{end: pos, buckets: buckets}}
 		states = extendMatches(states, p.parseType, func(value *DecDef_FuncDefOption, child *Type) { value.Type = child })
-		states = extendMatches(states, func(pos int) []parseMatch[IDEN] { return matchToken[IDEN](p, pos, "IDEN") }, func(value *DecDef_FuncDefOption, child IDEN) { value.IDEN = child })
-		states = extendMatches(states, func(pos int) []parseMatch[LPAREN] { return matchToken[LPAREN](p, pos, "LPAREN") }, func(value *DecDef_FuncDefOption, child LPAREN) { value.LPAREN = child })
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[IDEN] {
+			return matchToken[IDEN](p, pos, buckets, "IDEN", "")
+		}, func(value *DecDef_FuncDefOption, child IDEN) { value.IDEN = child })
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[LPAREN] {
+			return matchToken[LPAREN](p, pos, buckets, "LPAREN", "")
+		}, func(value *DecDef_FuncDefOption, child LPAREN) { value.LPAREN = child })
 		states = extendMatches(states, optionalMatch(p.parseParamsDef), func(value *DecDef_FuncDefOption, child *ParamsDef) { value.ParamsDef = child })
-		states = extendMatches(states, func(pos int) []parseMatch[RPAREN] { return matchToken[RPAREN](p, pos, "RPAREN") }, func(value *DecDef_FuncDefOption, child RPAREN) { value.RPAREN = child })
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[RPAREN] {
+			return matchToken[RPAREN](p, pos, buckets, "RPAREN", "")
+		}, func(value *DecDef_FuncDefOption, child RPAREN) { value.RPAREN = child })
 		states = extendMatches(states, p.parseBlock, func(value *DecDef_FuncDefOption, child *Block) { value.Block = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*DecDef]{value: &DecDef{Type: DecDefTypeFuncDef, FuncDef: &value}, end: state.end})
+			matches = append(matches, parseMatch[*DecDef]{value: &DecDef{Type: DecDefTypeFuncDef, FuncDef: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[DecDef_DecAssignOption]{{end: pos}}
+		states := []parseMatch[DecDef_DecAssignOption]{{end: pos, buckets: buckets}}
 		states = extendMatches(states, p.parseDecAssign, func(value *DecDef_DecAssignOption, child *DecAssign) { value.DecAssign = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*DecDef]{value: &DecDef{Type: DecDefTypeDecAssign, DecAssign: &value}, end: state.end})
+			matches = append(matches, parseMatch[*DecDef]{value: &DecDef{Type: DecDefTypeDecAssign, DecAssign: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[DecDef_DeclarationOption]{{end: pos}}
+		states := []parseMatch[DecDef_DeclarationOption]{{end: pos, buckets: buckets}}
 		states = extendMatches(states, p.parseDeclaration, func(value *DecDef_DeclarationOption, child *Declaration) { value.Declaration = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*DecDef]{value: &DecDef{Type: DecDefTypeDeclaration, Declaration: &value}, end: state.end})
+			matches = append(matches, parseMatch[*DecDef]{value: &DecDef{Type: DecDefTypeDeclaration, Declaration: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	if p.cacheDecDef == nil {
-		p.cacheDecDef = map[int][]parseMatch[*DecDef]{}
+		p.cacheDecDef = map[parseKey][]parseMatch[*DecDef]{}
 	}
-	p.cacheDecDef[pos] = matches
+
+	p.cacheDecDef[key] = matches
 	return matches
 }
-func (p *parseState) parseDeclaration(pos int) []parseMatch[*Declaration] {
-	if matches, ok := p.cacheDeclaration[pos]; ok {
+func (p *parseState) parseDeclaration(pos int, buckets *bucketEntry) []parseMatch[*Declaration] {
+	key := parseKey{pos: pos, buckets: buckets}
+
+	if matches, ok := p.cacheDeclaration[key]; ok {
 		return matches
 	}
+
 	var matches []parseMatch[*Declaration]
 	{
-		states := []parseMatch[Declaration_VarDecOption]{{end: pos}}
+		states := []parseMatch[Declaration_VarDecOption]{{end: pos, buckets: buckets}}
 		states = extendMatches(states, p.parseVarDec, func(value *Declaration_VarDecOption, child *VarDec) { value.VarDec = child })
-		states = extendMatches(states, func(pos int) []parseMatch[SEMI] { return matchToken[SEMI](p, pos, "SEMI") }, func(value *Declaration_VarDecOption, child SEMI) { value.SEMI = child })
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[SEMI] {
+			return matchToken[SEMI](p, pos, buckets, "SEMI", "")
+		}, func(value *Declaration_VarDecOption, child SEMI) { value.SEMI = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*Declaration]{value: &Declaration{Type: DeclarationTypeVarDec, VarDec: &value}, end: state.end})
+			matches = append(matches, parseMatch[*Declaration]{value: &Declaration{Type: DeclarationTypeVarDec, VarDec: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[Declaration_StructDefOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[STRUCT] { return matchToken[STRUCT](p, pos, "STRUCT") }, func(value *Declaration_StructDefOption, child STRUCT) { value.STRUCT = child })
-		states = extendMatches(states, func(pos int) []parseMatch[IDEN] { return matchToken[IDEN](p, pos, "IDEN") }, func(value *Declaration_StructDefOption, child IDEN) { value.IDEN = child })
-		states = extendMatches(states, func(pos int) []parseMatch[LBRACE] { return matchToken[LBRACE](p, pos, "LBRACE") }, func(value *Declaration_StructDefOption, child LBRACE) { value.LBRACE = child })
+		states := []parseMatch[Declaration_StructDefOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[STRUCT] {
+			return matchToken[STRUCT](p, pos, buckets, "STRUCT", "")
+		}, func(value *Declaration_StructDefOption, child STRUCT) { value.STRUCT = child })
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[IDEN] {
+			return matchToken[IDEN](p, pos, buckets, "IDEN", "")
+		}, func(value *Declaration_StructDefOption, child IDEN) { value.IDEN = child })
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[LBRACE] {
+			return matchToken[LBRACE](p, pos, buckets, "LBRACE", "")
+		}, func(value *Declaration_StructDefOption, child LBRACE) { value.LBRACE = child })
 		states = extendMatches(states, repeatedMatches(p.parseVarDecColon, 0), func(value *Declaration_StructDefOption, child []*VarDecColon) { value.VarDecColon = child })
-		states = extendMatches(states, func(pos int) []parseMatch[RBRACE] { return matchToken[RBRACE](p, pos, "RBRACE") }, func(value *Declaration_StructDefOption, child RBRACE) { value.RBRACE = child })
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[RBRACE] {
+			return matchToken[RBRACE](p, pos, buckets, "RBRACE", "")
+		}, func(value *Declaration_StructDefOption, child RBRACE) { value.RBRACE = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*Declaration]{value: &Declaration{Type: DeclarationTypeStructDef, StructDef: &value}, end: state.end})
+			matches = append(matches, parseMatch[*Declaration]{value: &Declaration{Type: DeclarationTypeStructDef, StructDef: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[Declaration_TypedefOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[TYPEDEF] { return matchToken[TYPEDEF](p, pos, "TYPEDEF") }, func(value *Declaration_TypedefOption, child TYPEDEF) { value.TYPEDEF = child })
+		states := []parseMatch[Declaration_TypedefOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[TYPEDEF] {
+			return matchToken[TYPEDEF](p, pos, buckets, "TYPEDEF", "")
+		}, func(value *Declaration_TypedefOption, child TYPEDEF) { value.TYPEDEF = child })
 		states = extendMatches(states, p.parseType, func(value *Declaration_TypedefOption, child *Type) { value.Type = child })
-		states = extendMatches(states, p.parseVariableDef, func(value *Declaration_TypedefOption, child *VariableDef) { value.VariableDef = child })
-		states = extendMatches(states, func(pos int) []parseMatch[SEMI] { return matchToken[SEMI](p, pos, "SEMI") }, func(value *Declaration_TypedefOption, child SEMI) { value.SEMI = child })
+		states = extendMatches(states, p.parseTypedefVariableDef, func(value *Declaration_TypedefOption, child *TypedefVariableDef) { value.TypedefVariableDef = child })
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[SEMI] {
+			return matchToken[SEMI](p, pos, buckets, "SEMI", "")
+		}, func(value *Declaration_TypedefOption, child SEMI) { value.SEMI = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*Declaration]{value: &Declaration{Type: DeclarationTypeTypedef, Typedef: &value}, end: state.end})
+			matches = append(matches, parseMatch[*Declaration]{value: &Declaration{Type: DeclarationTypeTypedef, Typedef: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	if p.cacheDeclaration == nil {
-		p.cacheDeclaration = map[int][]parseMatch[*Declaration]{}
+		p.cacheDeclaration = map[parseKey][]parseMatch[*Declaration]{}
 	}
-	p.cacheDeclaration[pos] = matches
+
+	p.cacheDeclaration[key] = matches
 	return matches
 }
-func (p *parseState) parseElse(pos int) []parseMatch[*Else] {
-	if matches, ok := p.cacheElse[pos]; ok {
+func (p *parseState) parseElse(pos int, buckets *bucketEntry) []parseMatch[*Else] {
+	key := parseKey{pos: pos, buckets: buckets}
+
+	if matches, ok := p.cacheElse[key]; ok {
 		return matches
 	}
+
 	var matches []parseMatch[*Else]
 	{
-		states := []parseMatch[Else_ElseOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[ELSE] { return matchToken[ELSE](p, pos, "ELSE") }, func(value *Else_ElseOption, child ELSE) { value.ELSE = child })
+		states := []parseMatch[Else_ElseOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[ELSE] {
+			return matchToken[ELSE](p, pos, buckets, "ELSE", "")
+		}, func(value *Else_ElseOption, child ELSE) { value.ELSE = child })
 		states = extendMatches(states, p.parseStatement, func(value *Else_ElseOption, child *Statement) { value.Statement = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*Else]{value: &Else{Type: ElseTypeElse, Else: &value}, end: state.end})
+			matches = append(matches, parseMatch[*Else]{value: &Else{Type: ElseTypeElse, Else: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	if p.cacheElse == nil {
-		p.cacheElse = map[int][]parseMatch[*Else]{}
+		p.cacheElse = map[parseKey][]parseMatch[*Else]{}
 	}
-	p.cacheElse[pos] = matches
+
+	p.cacheElse[key] = matches
 	return matches
 }
-func (p *parseState) parseEntryLabelField(pos int) []parseMatch[*EntryLabelField] {
-	if matches, ok := p.cacheEntryLabelField[pos]; ok {
+func (p *parseState) parseEntryLabelField(pos int, buckets *bucketEntry) []parseMatch[*EntryLabelField] {
+	key := parseKey{pos: pos, buckets: buckets}
+
+	if matches, ok := p.cacheEntryLabelField[key]; ok {
 		return matches
 	}
+
 	var matches []parseMatch[*EntryLabelField]
 	{
-		states := []parseMatch[EntryLabelField_COption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[FULL_STOP] { return matchToken[FULL_STOP](p, pos, "FULL_STOP") }, func(value *EntryLabelField_COption, child FULL_STOP) { value.FULL_STOP = child })
-		states = extendMatches(states, func(pos int) []parseMatch[IDEN] { return matchToken[IDEN](p, pos, "IDEN") }, func(value *EntryLabelField_COption, child IDEN) { value.IDEN = child })
+		states := []parseMatch[EntryLabelField_COption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[FULL_STOP] {
+			return matchToken[FULL_STOP](p, pos, buckets, "FULL_STOP", "")
+		}, func(value *EntryLabelField_COption, child FULL_STOP) { value.FULL_STOP = child })
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[IDEN] {
+			return matchToken[IDEN](p, pos, buckets, "IDEN", "")
+		}, func(value *EntryLabelField_COption, child IDEN) { value.IDEN = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*EntryLabelField]{value: &EntryLabelField{Type: EntryLabelFieldTypeC, C: &value}, end: state.end})
+			matches = append(matches, parseMatch[*EntryLabelField]{value: &EntryLabelField{Type: EntryLabelFieldTypeC, C: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	if p.cacheEntryLabelField == nil {
-		p.cacheEntryLabelField = map[int][]parseMatch[*EntryLabelField]{}
+		p.cacheEntryLabelField = map[parseKey][]parseMatch[*EntryLabelField]{}
 	}
-	p.cacheEntryLabelField[pos] = matches
+
+	p.cacheEntryLabelField[key] = matches
 	return matches
 }
-func (p *parseState) parseExpr(pos int) []parseMatch[*Expr] {
-	if matches, ok := p.cacheExpr[pos]; ok {
+func (p *parseState) parseExpr(pos int, buckets *bucketEntry) []parseMatch[*Expr] {
+	key := parseKey{pos: pos, buckets: buckets}
+
+	if matches, ok := p.cacheExpr[key]; ok {
 		return matches
 	}
+
 	var matches []parseMatch[*Expr]
 	{
-		states := []parseMatch[Expr_SubExprOption]{{end: pos}}
+		states := []parseMatch[Expr_SubExprOption]{{end: pos, buckets: buckets}}
 		states = extendMatches(states, p.parseSubExpr, func(value *Expr_SubExprOption, child *SubExpr) { value.SubExpr = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*Expr]{value: &Expr{Type: ExprTypeSubExpr, SubExpr: &value}, end: state.end})
+			matches = append(matches, parseMatch[*Expr]{value: &Expr{Type: ExprTypeSubExpr, SubExpr: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[Expr_CompOption]{{end: pos}}
+		states := []parseMatch[Expr_CompOption]{{end: pos, buckets: buckets}}
 		states = extendMatches(states, p.parseCompExpr, func(value *Expr_CompOption, child *CompExpr) { value.CompExpr = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*Expr]{value: &Expr{Type: ExprTypeComp, Comp: &value}, end: state.end})
+			matches = append(matches, parseMatch[*Expr]{value: &Expr{Type: ExprTypeComp, Comp: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	if p.cacheExpr == nil {
-		p.cacheExpr = map[int][]parseMatch[*Expr]{}
+		p.cacheExpr = map[parseKey][]parseMatch[*Expr]{}
 	}
-	p.cacheExpr[pos] = matches
+
+	p.cacheExpr[key] = matches
 	return matches
 }
-func (p *parseState) parseInitialiser(pos int) []parseMatch[*Initialiser] {
-	if matches, ok := p.cacheInitialiser[pos]; ok {
+func (p *parseState) parseInitialiser(pos int, buckets *bucketEntry) []parseMatch[*Initialiser] {
+	key := parseKey{pos: pos, buckets: buckets}
+
+	if matches, ok := p.cacheInitialiser[key]; ok {
 		return matches
 	}
+
 	var matches []parseMatch[*Initialiser]
 	{
-		states := []parseMatch[Initialiser_ExprOption]{{end: pos}}
+		states := []parseMatch[Initialiser_ExprOption]{{end: pos, buckets: buckets}}
 		states = extendMatches(states, p.parseExpr, func(value *Initialiser_ExprOption, child *Expr) { value.Expr = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*Initialiser]{value: &Initialiser{Type: InitialiserTypeExpr, Expr: &value}, end: state.end})
+			matches = append(matches, parseMatch[*Initialiser]{value: &Initialiser{Type: InitialiserTypeExpr, Expr: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[Initialiser_ListOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[LBRACE] { return matchToken[LBRACE](p, pos, "LBRACE") }, func(value *Initialiser_ListOption, child LBRACE) { value.LBRACE = child })
+		states := []parseMatch[Initialiser_ListOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[LBRACE] {
+			return matchToken[LBRACE](p, pos, buckets, "LBRACE", "")
+		}, func(value *Initialiser_ListOption, child LBRACE) { value.LBRACE = child })
 		states = extendMatches(states, optionalMatch(p.parseCompEntries), func(value *Initialiser_ListOption, child *CompEntries) { value.CompEntries = child })
-		states = extendMatches(states, func(pos int) []parseMatch[RBRACE] { return matchToken[RBRACE](p, pos, "RBRACE") }, func(value *Initialiser_ListOption, child RBRACE) { value.RBRACE = child })
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[RBRACE] {
+			return matchToken[RBRACE](p, pos, buckets, "RBRACE", "")
+		}, func(value *Initialiser_ListOption, child RBRACE) { value.RBRACE = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*Initialiser]{value: &Initialiser{Type: InitialiserTypeList, List: &value}, end: state.end})
+			matches = append(matches, parseMatch[*Initialiser]{value: &Initialiser{Type: InitialiserTypeList, List: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	if p.cacheInitialiser == nil {
-		p.cacheInitialiser = map[int][]parseMatch[*Initialiser]{}
+		p.cacheInitialiser = map[parseKey][]parseMatch[*Initialiser]{}
 	}
-	p.cacheInitialiser[pos] = matches
+
+	p.cacheInitialiser[key] = matches
 	return matches
 }
-func (p *parseState) parseInnerSubVariableAccess(pos int) []parseMatch[*InnerSubVariableAccess] {
-	if matches, ok := p.cacheInnerSubVariableAccess[pos]; ok {
+func (p *parseState) parseInnerSubVariableAccess(pos int, buckets *bucketEntry) []parseMatch[*InnerSubVariableAccess] {
+	key := parseKey{pos: pos, buckets: buckets}
+
+	if matches, ok := p.cacheInnerSubVariableAccess[key]; ok {
 		return matches
 	}
+
 	var matches []parseMatch[*InnerSubVariableAccess]
 	{
-		states := []parseMatch[InnerSubVariableAccess_DotOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[FULL_STOP] { return matchToken[FULL_STOP](p, pos, "FULL_STOP") }, func(value *InnerSubVariableAccess_DotOption, child FULL_STOP) { value.FULL_STOP = child })
+		states := []parseMatch[InnerSubVariableAccess_DotOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[FULL_STOP] {
+			return matchToken[FULL_STOP](p, pos, buckets, "FULL_STOP", "")
+		}, func(value *InnerSubVariableAccess_DotOption, child FULL_STOP) { value.FULL_STOP = child })
 		states = extendMatches(states, p.parseSubVariableAccess, func(value *InnerSubVariableAccess_DotOption, child *SubVariableAccess) {
 			value.SubVariableAccess = child
 		})
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*InnerSubVariableAccess]{value: &InnerSubVariableAccess{Type: InnerSubVariableAccessTypeDot, Dot: &value}, end: state.end})
+			matches = append(matches, parseMatch[*InnerSubVariableAccess]{value: &InnerSubVariableAccess{Type: InnerSubVariableAccessTypeDot, Dot: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[InnerSubVariableAccess_ArrowOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[RIGHT_ARROW] { return matchToken[RIGHT_ARROW](p, pos, "RIGHT_ARROW") }, func(value *InnerSubVariableAccess_ArrowOption, child RIGHT_ARROW) { value.RIGHT_ARROW = child })
+		states := []parseMatch[InnerSubVariableAccess_ArrowOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[RIGHT_ARROW] {
+			return matchToken[RIGHT_ARROW](p, pos, buckets, "RIGHT_ARROW", "")
+		}, func(value *InnerSubVariableAccess_ArrowOption, child RIGHT_ARROW) { value.RIGHT_ARROW = child })
 		states = extendMatches(states, p.parseSubVariableAccess, func(value *InnerSubVariableAccess_ArrowOption, child *SubVariableAccess) {
 			value.SubVariableAccess = child
 		})
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*InnerSubVariableAccess]{value: &InnerSubVariableAccess{Type: InnerSubVariableAccessTypeArrow, Arrow: &value}, end: state.end})
+			matches = append(matches, parseMatch[*InnerSubVariableAccess]{value: &InnerSubVariableAccess{Type: InnerSubVariableAccessTypeArrow, Arrow: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	if p.cacheInnerSubVariableAccess == nil {
-		p.cacheInnerSubVariableAccess = map[int][]parseMatch[*InnerSubVariableAccess]{}
+		p.cacheInnerSubVariableAccess = map[parseKey][]parseMatch[*InnerSubVariableAccess]{}
 	}
-	p.cacheInnerSubVariableAccess[pos] = matches
+
+	p.cacheInnerSubVariableAccess[key] = matches
 	return matches
 }
-func (p *parseState) parseMain(pos int) []parseMatch[*Main] {
-	if matches, ok := p.cacheMain[pos]; ok {
+func (p *parseState) parseMain(pos int, buckets *bucketEntry) []parseMatch[*Main] {
+	key := parseKey{pos: pos, buckets: buckets}
+
+	if matches, ok := p.cacheMain[key]; ok {
 		return matches
 	}
+
 	var matches []parseMatch[*Main]
 	{
-		states := []parseMatch[Main_MainOption]{{end: pos}}
+		states := []parseMatch[Main_MainOption]{{end: pos, buckets: buckets}}
 		states = extendMatches(states, repeatedMatches(p.parseDecDef, 0), func(value *Main_MainOption, child []*DecDef) { value.DecDef = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*Main]{value: &Main{Type: MainTypeMain, Main: &value}, end: state.end})
+			matches = append(matches, parseMatch[*Main]{value: &Main{Type: MainTypeMain, Main: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	if p.cacheMain == nil {
-		p.cacheMain = map[int][]parseMatch[*Main]{}
+		p.cacheMain = map[parseKey][]parseMatch[*Main]{}
 	}
-	p.cacheMain[pos] = matches
+
+	p.cacheMain[key] = matches
 	return matches
 }
-func (p *parseState) parseOperator(pos int) []parseMatch[*Operator] {
-	if matches, ok := p.cacheOperator[pos]; ok {
+func (p *parseState) parseOperator(pos int, buckets *bucketEntry) []parseMatch[*Operator] {
+	key := parseKey{pos: pos, buckets: buckets}
+
+	if matches, ok := p.cacheOperator[key]; ok {
 		return matches
 	}
+
 	var matches []parseMatch[*Operator]
 	{
-		states := []parseMatch[Operator_GteOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[GTE] { return matchToken[GTE](p, pos, "GTE") }, func(value *Operator_GteOption, child GTE) { value.GTE = child })
+		states := []parseMatch[Operator_GteOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[GTE] {
+			return matchToken[GTE](p, pos, buckets, "GTE", "")
+		}, func(value *Operator_GteOption, child GTE) { value.GTE = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*Operator]{value: &Operator{Type: OperatorTypeGte, Gte: &value}, end: state.end})
+			matches = append(matches, parseMatch[*Operator]{value: &Operator{Type: OperatorTypeGte, Gte: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[Operator_LteOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[LTE] { return matchToken[LTE](p, pos, "LTE") }, func(value *Operator_LteOption, child LTE) { value.LTE = child })
+		states := []parseMatch[Operator_LteOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[LTE] {
+			return matchToken[LTE](p, pos, buckets, "LTE", "")
+		}, func(value *Operator_LteOption, child LTE) { value.LTE = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*Operator]{value: &Operator{Type: OperatorTypeLte, Lte: &value}, end: state.end})
+			matches = append(matches, parseMatch[*Operator]{value: &Operator{Type: OperatorTypeLte, Lte: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[Operator_ModOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[PERCENT] { return matchToken[PERCENT](p, pos, "PERCENT") }, func(value *Operator_ModOption, child PERCENT) { value.PERCENT = child })
+		states := []parseMatch[Operator_ModOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[PERCENT] {
+			return matchToken[PERCENT](p, pos, buckets, "PERCENT", "")
+		}, func(value *Operator_ModOption, child PERCENT) { value.PERCENT = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*Operator]{value: &Operator{Type: OperatorTypeMod, Mod: &value}, end: state.end})
+			matches = append(matches, parseMatch[*Operator]{value: &Operator{Type: OperatorTypeMod, Mod: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[Operator_LessOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[LESS_THAN] { return matchToken[LESS_THAN](p, pos, "LESS_THAN") }, func(value *Operator_LessOption, child LESS_THAN) { value.LESS_THAN = child })
+		states := []parseMatch[Operator_LessOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[LESS_THAN] {
+			return matchToken[LESS_THAN](p, pos, buckets, "LESS_THAN", "")
+		}, func(value *Operator_LessOption, child LESS_THAN) { value.LESS_THAN = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*Operator]{value: &Operator{Type: OperatorTypeLess, Less: &value}, end: state.end})
+			matches = append(matches, parseMatch[*Operator]{value: &Operator{Type: OperatorTypeLess, Less: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[Operator_EqualOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[EEQUALS] { return matchToken[EEQUALS](p, pos, "EEQUALS") }, func(value *Operator_EqualOption, child EEQUALS) { value.EEQUALS = child })
+		states := []parseMatch[Operator_EqualOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[EEQUALS] {
+			return matchToken[EEQUALS](p, pos, buckets, "EEQUALS", "")
+		}, func(value *Operator_EqualOption, child EEQUALS) { value.EEQUALS = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*Operator]{value: &Operator{Type: OperatorTypeEqual, Equal: &value}, end: state.end})
+			matches = append(matches, parseMatch[*Operator]{value: &Operator{Type: OperatorTypeEqual, Equal: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[Operator_NotEqualOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[NOT_EQUALS] { return matchToken[NOT_EQUALS](p, pos, "NOT_EQUALS") }, func(value *Operator_NotEqualOption, child NOT_EQUALS) { value.NOT_EQUALS = child })
+		states := []parseMatch[Operator_NotEqualOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[NOT_EQUALS] {
+			return matchToken[NOT_EQUALS](p, pos, buckets, "NOT_EQUALS", "")
+		}, func(value *Operator_NotEqualOption, child NOT_EQUALS) { value.NOT_EQUALS = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*Operator]{value: &Operator{Type: OperatorTypeNotEqual, NotEqual: &value}, end: state.end})
+			matches = append(matches, parseMatch[*Operator]{value: &Operator{Type: OperatorTypeNotEqual, NotEqual: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[Operator_PlusOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[PLUS] { return matchToken[PLUS](p, pos, "PLUS") }, func(value *Operator_PlusOption, child PLUS) { value.PLUS = child })
+		states := []parseMatch[Operator_PlusOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[PLUS] {
+			return matchToken[PLUS](p, pos, buckets, "PLUS", "")
+		}, func(value *Operator_PlusOption, child PLUS) { value.PLUS = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*Operator]{value: &Operator{Type: OperatorTypePlus, Plus: &value}, end: state.end})
+			matches = append(matches, parseMatch[*Operator]{value: &Operator{Type: OperatorTypePlus, Plus: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[Operator_MinusOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[MINUS] { return matchToken[MINUS](p, pos, "MINUS") }, func(value *Operator_MinusOption, child MINUS) { value.MINUS = child })
+		states := []parseMatch[Operator_MinusOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[MINUS] {
+			return matchToken[MINUS](p, pos, buckets, "MINUS", "")
+		}, func(value *Operator_MinusOption, child MINUS) { value.MINUS = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*Operator]{value: &Operator{Type: OperatorTypeMinus, Minus: &value}, end: state.end})
+			matches = append(matches, parseMatch[*Operator]{value: &Operator{Type: OperatorTypeMinus, Minus: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[Operator_DivideOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[FSLASH] { return matchToken[FSLASH](p, pos, "FSLASH") }, func(value *Operator_DivideOption, child FSLASH) { value.FSLASH = child })
+		states := []parseMatch[Operator_DivideOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[FSLASH] {
+			return matchToken[FSLASH](p, pos, buckets, "FSLASH", "")
+		}, func(value *Operator_DivideOption, child FSLASH) { value.FSLASH = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*Operator]{value: &Operator{Type: OperatorTypeDivide, Divide: &value}, end: state.end})
+			matches = append(matches, parseMatch[*Operator]{value: &Operator{Type: OperatorTypeDivide, Divide: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[Operator_MultiplyOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[ASTERISKS] { return matchToken[ASTERISKS](p, pos, "ASTERISKS") }, func(value *Operator_MultiplyOption, child ASTERISKS) { value.ASTERISKS = child })
+		states := []parseMatch[Operator_MultiplyOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[ASTERISKS] {
+			return matchToken[ASTERISKS](p, pos, buckets, "ASTERISKS", "")
+		}, func(value *Operator_MultiplyOption, child ASTERISKS) { value.ASTERISKS = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*Operator]{value: &Operator{Type: OperatorTypeMultiply, Multiply: &value}, end: state.end})
+			matches = append(matches, parseMatch[*Operator]{value: &Operator{Type: OperatorTypeMultiply, Multiply: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[Operator_AssignOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[EQUALS] { return matchToken[EQUALS](p, pos, "EQUALS") }, func(value *Operator_AssignOption, child EQUALS) { value.EQUALS = child })
+		states := []parseMatch[Operator_AssignOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[EQUALS] {
+			return matchToken[EQUALS](p, pos, buckets, "EQUALS", "")
+		}, func(value *Operator_AssignOption, child EQUALS) { value.EQUALS = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*Operator]{value: &Operator{Type: OperatorTypeAssign, Assign: &value}, end: state.end})
+			matches = append(matches, parseMatch[*Operator]{value: &Operator{Type: OperatorTypeAssign, Assign: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[Operator_Add_equalsOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[PLUS_EQUALS] { return matchToken[PLUS_EQUALS](p, pos, "PLUS_EQUALS") }, func(value *Operator_Add_equalsOption, child PLUS_EQUALS) { value.PLUS_EQUALS = child })
+		states := []parseMatch[Operator_Add_equalsOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[PLUS_EQUALS] {
+			return matchToken[PLUS_EQUALS](p, pos, buckets, "PLUS_EQUALS", "")
+		}, func(value *Operator_Add_equalsOption, child PLUS_EQUALS) { value.PLUS_EQUALS = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*Operator]{value: &Operator{Type: OperatorTypeAdd_equals, Add_equals: &value}, end: state.end})
+			matches = append(matches, parseMatch[*Operator]{value: &Operator{Type: OperatorTypeAdd_equals, Add_equals: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	if p.cacheOperator == nil {
-		p.cacheOperator = map[int][]parseMatch[*Operator]{}
+		p.cacheOperator = map[parseKey][]parseMatch[*Operator]{}
 	}
-	p.cacheOperator[pos] = matches
+
+	p.cacheOperator[key] = matches
 	return matches
 }
-func (p *parseState) parseParamDef(pos int) []parseMatch[*ParamDef] {
-	if matches, ok := p.cacheParamDef[pos]; ok {
+func (p *parseState) parseParamDef(pos int, buckets *bucketEntry) []parseMatch[*ParamDef] {
+	key := parseKey{pos: pos, buckets: buckets}
+
+	if matches, ok := p.cacheParamDef[key]; ok {
 		return matches
 	}
+
 	var matches []parseMatch[*ParamDef]
 	{
-		states := []parseMatch[ParamDef_ParamOption]{{end: pos}}
+		states := []parseMatch[ParamDef_ParamOption]{{end: pos, buckets: buckets}}
 		states = extendMatches(states, p.parseType, func(value *ParamDef_ParamOption, child *Type) { value.Type = child })
 		states = extendMatches(states, p.parseVariableDef, func(value *ParamDef_ParamOption, child *VariableDef) { value.VariableDef = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*ParamDef]{value: &ParamDef{Type: ParamDefTypeParam, Param: &value}, end: state.end})
+			matches = append(matches, parseMatch[*ParamDef]{value: &ParamDef{Type: ParamDefTypeParam, Param: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[ParamDef_VariadicOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[THREE_FULL_STOPS] {
-			return matchToken[THREE_FULL_STOPS](p, pos, "THREE_FULL_STOPS")
+		states := []parseMatch[ParamDef_VariadicOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[THREE_FULL_STOPS] {
+			return matchToken[THREE_FULL_STOPS](p, pos, buckets, "THREE_FULL_STOPS", "")
 		}, func(value *ParamDef_VariadicOption, child THREE_FULL_STOPS) { value.THREE_FULL_STOPS = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*ParamDef]{value: &ParamDef{Type: ParamDefTypeVariadic, Variadic: &value}, end: state.end})
+			matches = append(matches, parseMatch[*ParamDef]{value: &ParamDef{Type: ParamDefTypeVariadic, Variadic: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	if p.cacheParamDef == nil {
-		p.cacheParamDef = map[int][]parseMatch[*ParamDef]{}
+		p.cacheParamDef = map[parseKey][]parseMatch[*ParamDef]{}
 	}
-	p.cacheParamDef[pos] = matches
+
+	p.cacheParamDef[key] = matches
 	return matches
 }
-func (p *parseState) parseParameterisedType(pos int) []parseMatch[*ParameterisedType] {
-	if matches, ok := p.cacheParameterisedType[pos]; ok {
+func (p *parseState) parseParameterisedType(pos int, buckets *bucketEntry) []parseMatch[*ParameterisedType] {
+	key := parseKey{pos: pos, buckets: buckets}
+
+	if matches, ok := p.cacheParameterisedType[key]; ok {
 		return matches
 	}
+
 	var matches []parseMatch[*ParameterisedType]
 	{
-		states := []parseMatch[ParameterisedType_TypeArgOption]{{end: pos}}
+		states := []parseMatch[ParameterisedType_TypeArgOption]{{end: pos, buckets: buckets}}
 		states = extendMatches(states, p.parseType, func(value *ParameterisedType_TypeArgOption, child *Type) { value.Type = child })
 		states = extendMatches(states, p.parseTypeArgs, func(value *ParameterisedType_TypeArgOption, child *TypeArgs) { value.TypeArgs = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*ParameterisedType]{value: &ParameterisedType{Type: ParameterisedTypeTypeTypeArg, TypeArg: &value}, end: state.end})
+			matches = append(matches, parseMatch[*ParameterisedType]{value: &ParameterisedType{Type: ParameterisedTypeTypeTypeArg, TypeArg: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	if p.cacheParameterisedType == nil {
-		p.cacheParameterisedType = map[int][]parseMatch[*ParameterisedType]{}
+		p.cacheParameterisedType = map[parseKey][]parseMatch[*ParameterisedType]{}
 	}
-	p.cacheParameterisedType[pos] = matches
+
+	p.cacheParameterisedType[key] = matches
 	return matches
 }
-func (p *parseState) parseParams(pos int) []parseMatch[*Params] {
-	if matches, ok := p.cacheParams[pos]; ok {
+func (p *parseState) parseParams(pos int, buckets *bucketEntry) []parseMatch[*Params] {
+	key := parseKey{pos: pos, buckets: buckets}
+
+	if matches, ok := p.cacheParams[key]; ok {
 		return matches
 	}
+
 	var matches []parseMatch[*Params]
 	{
-		states := []parseMatch[Params_ParamsOption]{{end: pos}}
+		states := []parseMatch[Params_ParamsOption]{{end: pos, buckets: buckets}}
 		states = extendMatches(states, p.parseExpr, func(value *Params_ParamsOption, child *Expr) { value.Expr = child })
 		states = extendMatches(states, repeatedMatches(p.parseCommaExpr, 0), func(value *Params_ParamsOption, child []*CommaExpr) { value.CommaExpr = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*Params]{value: &Params{Type: ParamsTypeParams, Params: &value}, end: state.end})
+			matches = append(matches, parseMatch[*Params]{value: &Params{Type: ParamsTypeParams, Params: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	if p.cacheParams == nil {
-		p.cacheParams = map[int][]parseMatch[*Params]{}
+		p.cacheParams = map[parseKey][]parseMatch[*Params]{}
 	}
-	p.cacheParams[pos] = matches
+
+	p.cacheParams[key] = matches
 	return matches
 }
-func (p *parseState) parseParamsDef(pos int) []parseMatch[*ParamsDef] {
-	if matches, ok := p.cacheParamsDef[pos]; ok {
+func (p *parseState) parseParamsDef(pos int, buckets *bucketEntry) []parseMatch[*ParamsDef] {
+	key := parseKey{pos: pos, buckets: buckets}
+
+	if matches, ok := p.cacheParamsDef[key]; ok {
 		return matches
 	}
+
 	var matches []parseMatch[*ParamsDef]
 	{
-		states := []parseMatch[ParamsDef_ParamsOption]{{end: pos}}
+		states := []parseMatch[ParamsDef_ParamsOption]{{end: pos, buckets: buckets}}
 		states = extendMatches(states, p.parseParamDef, func(value *ParamsDef_ParamsOption, child *ParamDef) { value.ParamDef = child })
 		states = extendMatches(states, repeatedMatches(p.parseCommaParamDef, 0), func(value *ParamsDef_ParamsOption, child []*CommaParamDef) { value.CommaParamDef = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*ParamsDef]{value: &ParamsDef{Type: ParamsDefTypeParams, Params: &value}, end: state.end})
+			matches = append(matches, parseMatch[*ParamsDef]{value: &ParamsDef{Type: ParamsDefTypeParams, Params: &value}, end: state.end, buckets: state.buckets})
+		}
+	}
+	{
+		states := []parseMatch[ParamsDef_VoidOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[VOID] {
+			return matchToken[VOID](p, pos, buckets, "VOID", "")
+		}, func(value *ParamsDef_VoidOption, child VOID) { value.VOID = child })
+		for _, state := range states {
+			value := state.value
+			matches = append(matches, parseMatch[*ParamsDef]{value: &ParamsDef{Type: ParamsDefTypeVoid, Void: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	if p.cacheParamsDef == nil {
-		p.cacheParamsDef = map[int][]parseMatch[*ParamsDef]{}
+		p.cacheParamsDef = map[parseKey][]parseMatch[*ParamsDef]{}
 	}
-	p.cacheParamsDef[pos] = matches
+
+	p.cacheParamsDef[key] = matches
 	return matches
 }
-func (p *parseState) parseSizeofArgs(pos int) []parseMatch[*SizeofArgs] {
-	if matches, ok := p.cacheSizeofArgs[pos]; ok {
+func (p *parseState) parseSizeofArgs(pos int, buckets *bucketEntry) []parseMatch[*SizeofArgs] {
+	key := parseKey{pos: pos, buckets: buckets}
+
+	if matches, ok := p.cacheSizeofArgs[key]; ok {
 		return matches
 	}
+
 	var matches []parseMatch[*SizeofArgs]
 	{
-		states := []parseMatch[SizeofArgs_PtOption]{{end: pos}}
+		states := []parseMatch[SizeofArgs_PtOption]{{end: pos, buckets: buckets}}
 		states = extendMatches(states, p.parseParameterisedType, func(value *SizeofArgs_PtOption, child *ParameterisedType) { value.ParameterisedType = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*SizeofArgs]{value: &SizeofArgs{Type: SizeofArgsTypePt, Pt: &value}, end: state.end})
+			matches = append(matches, parseMatch[*SizeofArgs]{value: &SizeofArgs{Type: SizeofArgsTypePt, Pt: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[SizeofArgs_ExprOption]{{end: pos}}
+		states := []parseMatch[SizeofArgs_ExprOption]{{end: pos, buckets: buckets}}
 		states = extendMatches(states, p.parseExpr, func(value *SizeofArgs_ExprOption, child *Expr) { value.Expr = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*SizeofArgs]{value: &SizeofArgs{Type: SizeofArgsTypeExpr, Expr: &value}, end: state.end})
+			matches = append(matches, parseMatch[*SizeofArgs]{value: &SizeofArgs{Type: SizeofArgsTypeExpr, Expr: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	if p.cacheSizeofArgs == nil {
-		p.cacheSizeofArgs = map[int][]parseMatch[*SizeofArgs]{}
+		p.cacheSizeofArgs = map[parseKey][]parseMatch[*SizeofArgs]{}
 	}
-	p.cacheSizeofArgs[pos] = matches
+
+	p.cacheSizeofArgs[key] = matches
 	return matches
 }
-func (p *parseState) parseStatement(pos int) []parseMatch[*Statement] {
-	if matches, ok := p.cacheStatement[pos]; ok {
+func (p *parseState) parseStatement(pos int, buckets *bucketEntry) []parseMatch[*Statement] {
+	key := parseKey{pos: pos, buckets: buckets}
+
+	if matches, ok := p.cacheStatement[key]; ok {
 		return matches
 	}
+
 	var matches []parseMatch[*Statement]
 	{
-		states := []parseMatch[Statement_DecAssignOption]{{end: pos}}
+		states := []parseMatch[Statement_DecAssignOption]{{end: pos, buckets: buckets}}
 		states = extendMatches(states, p.parseDecAssign, func(value *Statement_DecAssignOption, child *DecAssign) { value.DecAssign = child })
-		states = extendMatches(states, func(pos int) []parseMatch[SEMI] { return matchToken[SEMI](p, pos, "SEMI") }, func(value *Statement_DecAssignOption, child SEMI) { value.SEMI = child })
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[SEMI] {
+			return matchToken[SEMI](p, pos, buckets, "SEMI", "")
+		}, func(value *Statement_DecAssignOption, child SEMI) { value.SEMI = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*Statement]{value: &Statement{Type: StatementTypeDecAssign, DecAssign: &value}, end: state.end})
+			matches = append(matches, parseMatch[*Statement]{value: &Statement{Type: StatementTypeDecAssign, DecAssign: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[Statement_ExprOption]{{end: pos}}
+		states := []parseMatch[Statement_ExprOption]{{end: pos, buckets: buckets}}
 		states = extendMatches(states, p.parseExpr, func(value *Statement_ExprOption, child *Expr) { value.Expr = child })
-		states = extendMatches(states, func(pos int) []parseMatch[SEMI] { return matchToken[SEMI](p, pos, "SEMI") }, func(value *Statement_ExprOption, child SEMI) { value.SEMI = child })
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[SEMI] {
+			return matchToken[SEMI](p, pos, buckets, "SEMI", "")
+		}, func(value *Statement_ExprOption, child SEMI) { value.SEMI = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*Statement]{value: &Statement{Type: StatementTypeExpr, Expr: &value}, end: state.end})
+			matches = append(matches, parseMatch[*Statement]{value: &Statement{Type: StatementTypeExpr, Expr: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[Statement_ReturnOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[RETURN] { return matchToken[RETURN](p, pos, "RETURN") }, func(value *Statement_ReturnOption, child RETURN) { value.RETURN = child })
+		states := []parseMatch[Statement_ReturnOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[RETURN] {
+			return matchToken[RETURN](p, pos, buckets, "RETURN", "")
+		}, func(value *Statement_ReturnOption, child RETURN) { value.RETURN = child })
 		states = extendMatches(states, optionalMatch(p.parseExpr), func(value *Statement_ReturnOption, child *Expr) { value.Expr = child })
-		states = extendMatches(states, func(pos int) []parseMatch[SEMI] { return matchToken[SEMI](p, pos, "SEMI") }, func(value *Statement_ReturnOption, child SEMI) { value.SEMI = child })
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[SEMI] {
+			return matchToken[SEMI](p, pos, buckets, "SEMI", "")
+		}, func(value *Statement_ReturnOption, child SEMI) { value.SEMI = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*Statement]{value: &Statement{Type: StatementTypeReturn, Return: &value}, end: state.end})
+			matches = append(matches, parseMatch[*Statement]{value: &Statement{Type: StatementTypeReturn, Return: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[Statement_BreakOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[BREAK] { return matchToken[BREAK](p, pos, "BREAK") }, func(value *Statement_BreakOption, child BREAK) { value.BREAK = child })
+		states := []parseMatch[Statement_BreakOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[BREAK] {
+			return matchToken[BREAK](p, pos, buckets, "BREAK", "")
+		}, func(value *Statement_BreakOption, child BREAK) { value.BREAK = child })
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[SEMI] {
+			return matchToken[SEMI](p, pos, buckets, "SEMI", "")
+		}, func(value *Statement_BreakOption, child SEMI) { value.SEMI = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*Statement]{value: &Statement{Type: StatementTypeBreak, Break: &value}, end: state.end})
+			matches = append(matches, parseMatch[*Statement]{value: &Statement{Type: StatementTypeBreak, Break: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[Statement_IfOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[IF] { return matchToken[IF](p, pos, "IF") }, func(value *Statement_IfOption, child IF) { value.IF = child })
-		states = extendMatches(states, func(pos int) []parseMatch[LPAREN] { return matchToken[LPAREN](p, pos, "LPAREN") }, func(value *Statement_IfOption, child LPAREN) { value.LPAREN = child })
+		states := []parseMatch[Statement_ContinueOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[CONTINUE] {
+			return matchToken[CONTINUE](p, pos, buckets, "CONTINUE", "")
+		}, func(value *Statement_ContinueOption, child CONTINUE) { value.CONTINUE = child })
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[SEMI] {
+			return matchToken[SEMI](p, pos, buckets, "SEMI", "")
+		}, func(value *Statement_ContinueOption, child SEMI) { value.SEMI = child })
+		for _, state := range states {
+			value := state.value
+			matches = append(matches, parseMatch[*Statement]{value: &Statement{Type: StatementTypeContinue, Continue: &value}, end: state.end, buckets: state.buckets})
+		}
+	}
+	{
+		states := []parseMatch[Statement_IfOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[IF] { return matchToken[IF](p, pos, buckets, "IF", "") }, func(value *Statement_IfOption, child IF) { value.IF = child })
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[LPAREN] {
+			return matchToken[LPAREN](p, pos, buckets, "LPAREN", "")
+		}, func(value *Statement_IfOption, child LPAREN) { value.LPAREN = child })
 		states = extendMatches(states, p.parseExpr, func(value *Statement_IfOption, child *Expr) { value.Expr = child })
-		states = extendMatches(states, func(pos int) []parseMatch[RPAREN] { return matchToken[RPAREN](p, pos, "RPAREN") }, func(value *Statement_IfOption, child RPAREN) { value.RPAREN = child })
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[RPAREN] {
+			return matchToken[RPAREN](p, pos, buckets, "RPAREN", "")
+		}, func(value *Statement_IfOption, child RPAREN) { value.RPAREN = child })
 		states = extendMatches(states, p.parseStatement, func(value *Statement_IfOption, child *Statement) { value.Statement = child })
 		states = extendMatches(states, optionalMatch(p.parseElse), func(value *Statement_IfOption, child *Else) { value.Else = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*Statement]{value: &Statement{Type: StatementTypeIf, If: &value}, end: state.end})
+			matches = append(matches, parseMatch[*Statement]{value: &Statement{Type: StatementTypeIf, If: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[Statement_WhileOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[WHILE] { return matchToken[WHILE](p, pos, "WHILE") }, func(value *Statement_WhileOption, child WHILE) { value.WHILE = child })
-		states = extendMatches(states, func(pos int) []parseMatch[LPAREN] { return matchToken[LPAREN](p, pos, "LPAREN") }, func(value *Statement_WhileOption, child LPAREN) { value.LPAREN = child })
+		states := []parseMatch[Statement_WhileOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[WHILE] {
+			return matchToken[WHILE](p, pos, buckets, "WHILE", "")
+		}, func(value *Statement_WhileOption, child WHILE) { value.WHILE = child })
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[LPAREN] {
+			return matchToken[LPAREN](p, pos, buckets, "LPAREN", "")
+		}, func(value *Statement_WhileOption, child LPAREN) { value.LPAREN = child })
 		states = extendMatches(states, p.parseExpr, func(value *Statement_WhileOption, child *Expr) { value.Expr = child })
-		states = extendMatches(states, func(pos int) []parseMatch[RPAREN] { return matchToken[RPAREN](p, pos, "RPAREN") }, func(value *Statement_WhileOption, child RPAREN) { value.RPAREN = child })
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[RPAREN] {
+			return matchToken[RPAREN](p, pos, buckets, "RPAREN", "")
+		}, func(value *Statement_WhileOption, child RPAREN) { value.RPAREN = child })
 		states = extendMatches(states, p.parseStatement, func(value *Statement_WhileOption, child *Statement) { value.Statement = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*Statement]{value: &Statement{Type: StatementTypeWhile, While: &value}, end: state.end})
+			matches = append(matches, parseMatch[*Statement]{value: &Statement{Type: StatementTypeWhile, While: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[Statement_ForOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[FOR] { return matchToken[FOR](p, pos, "FOR") }, func(value *Statement_ForOption, child FOR) { value.FOR = child })
-		states = extendMatches(states, func(pos int) []parseMatch[LPAREN] { return matchToken[LPAREN](p, pos, "LPAREN") }, func(value *Statement_ForOption, child LPAREN) { value.LPAREN = child })
+		states := []parseMatch[Statement_ForOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[FOR] {
+			return matchToken[FOR](p, pos, buckets, "FOR", "")
+		}, func(value *Statement_ForOption, child FOR) { value.FOR = child })
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[LPAREN] {
+			return matchToken[LPAREN](p, pos, buckets, "LPAREN", "")
+		}, func(value *Statement_ForOption, child LPAREN) { value.LPAREN = child })
 		states = extendMatches(states, optionalMatch(p.parseExpr), func(value *Statement_ForOption, child *Expr) { value.Expr0 = child })
-		states = extendMatches(states, func(pos int) []parseMatch[SEMI] { return matchToken[SEMI](p, pos, "SEMI") }, func(value *Statement_ForOption, child SEMI) { value.SEMI0 = child })
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[SEMI] {
+			return matchToken[SEMI](p, pos, buckets, "SEMI", "")
+		}, func(value *Statement_ForOption, child SEMI) { value.SEMI0 = child })
 		states = extendMatches(states, optionalMatch(p.parseExpr), func(value *Statement_ForOption, child *Expr) { value.Expr1 = child })
-		states = extendMatches(states, func(pos int) []parseMatch[SEMI] { return matchToken[SEMI](p, pos, "SEMI") }, func(value *Statement_ForOption, child SEMI) { value.SEMI1 = child })
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[SEMI] {
+			return matchToken[SEMI](p, pos, buckets, "SEMI", "")
+		}, func(value *Statement_ForOption, child SEMI) { value.SEMI1 = child })
 		states = extendMatches(states, optionalMatch(p.parseExpr), func(value *Statement_ForOption, child *Expr) { value.Expr2 = child })
-		states = extendMatches(states, func(pos int) []parseMatch[RPAREN] { return matchToken[RPAREN](p, pos, "RPAREN") }, func(value *Statement_ForOption, child RPAREN) { value.RPAREN = child })
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[RPAREN] {
+			return matchToken[RPAREN](p, pos, buckets, "RPAREN", "")
+		}, func(value *Statement_ForOption, child RPAREN) { value.RPAREN = child })
 		states = extendMatches(states, p.parseStatement, func(value *Statement_ForOption, child *Statement) { value.Statement = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*Statement]{value: &Statement{Type: StatementTypeFor, For: &value}, end: state.end})
+			matches = append(matches, parseMatch[*Statement]{value: &Statement{Type: StatementTypeFor, For: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[Statement_SwitchOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[SWITCH] { return matchToken[SWITCH](p, pos, "SWITCH") }, func(value *Statement_SwitchOption, child SWITCH) { value.SWITCH = child })
-		states = extendMatches(states, func(pos int) []parseMatch[LPAREN] { return matchToken[LPAREN](p, pos, "LPAREN") }, func(value *Statement_SwitchOption, child LPAREN) { value.LPAREN = child })
+		states := []parseMatch[Statement_SwitchOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[SWITCH] {
+			return matchToken[SWITCH](p, pos, buckets, "SWITCH", "")
+		}, func(value *Statement_SwitchOption, child SWITCH) { value.SWITCH = child })
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[LPAREN] {
+			return matchToken[LPAREN](p, pos, buckets, "LPAREN", "")
+		}, func(value *Statement_SwitchOption, child LPAREN) { value.LPAREN = child })
 		states = extendMatches(states, p.parseExpr, func(value *Statement_SwitchOption, child *Expr) { value.Expr = child })
-		states = extendMatches(states, func(pos int) []parseMatch[RPAREN] { return matchToken[RPAREN](p, pos, "RPAREN") }, func(value *Statement_SwitchOption, child RPAREN) { value.RPAREN = child })
-		states = extendMatches(states, func(pos int) []parseMatch[LBRACE] { return matchToken[LBRACE](p, pos, "LBRACE") }, func(value *Statement_SwitchOption, child LBRACE) { value.LBRACE = child })
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[RPAREN] {
+			return matchToken[RPAREN](p, pos, buckets, "RPAREN", "")
+		}, func(value *Statement_SwitchOption, child RPAREN) { value.RPAREN = child })
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[LBRACE] {
+			return matchToken[LBRACE](p, pos, buckets, "LBRACE", "")
+		}, func(value *Statement_SwitchOption, child LBRACE) { value.LBRACE = child })
 		states = extendMatches(states, repeatedMatches(p.parseSwitchCases, 0), func(value *Statement_SwitchOption, child []*SwitchCases) { value.SwitchCases = child })
-		states = extendMatches(states, func(pos int) []parseMatch[RBRACE] { return matchToken[RBRACE](p, pos, "RBRACE") }, func(value *Statement_SwitchOption, child RBRACE) { value.RBRACE = child })
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[RBRACE] {
+			return matchToken[RBRACE](p, pos, buckets, "RBRACE", "")
+		}, func(value *Statement_SwitchOption, child RBRACE) { value.RBRACE = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*Statement]{value: &Statement{Type: StatementTypeSwitch, Switch: &value}, end: state.end})
+			matches = append(matches, parseMatch[*Statement]{value: &Statement{Type: StatementTypeSwitch, Switch: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[Statement_CompoundOption]{{end: pos}}
+		states := []parseMatch[Statement_CompoundOption]{{end: pos, buckets: buckets}}
 		states = extendMatches(states, p.parseBlock, func(value *Statement_CompoundOption, child *Block) { value.Block = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*Statement]{value: &Statement{Type: StatementTypeCompound, Compound: &value}, end: state.end})
+			matches = append(matches, parseMatch[*Statement]{value: &Statement{Type: StatementTypeCompound, Compound: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	if p.cacheStatement == nil {
-		p.cacheStatement = map[int][]parseMatch[*Statement]{}
+		p.cacheStatement = map[parseKey][]parseMatch[*Statement]{}
 	}
-	p.cacheStatement[pos] = matches
+
+	p.cacheStatement[key] = matches
 	return matches
 }
-func (p *parseState) parseStatementDeclaration(pos int) []parseMatch[*StatementDeclaration] {
-	if matches, ok := p.cacheStatementDeclaration[pos]; ok {
+func (p *parseState) parseStatementDeclaration(pos int, buckets *bucketEntry) []parseMatch[*StatementDeclaration] {
+	key := parseKey{pos: pos, buckets: buckets}
+
+	if matches, ok := p.cacheStatementDeclaration[key]; ok {
 		return matches
 	}
+
 	var matches []parseMatch[*StatementDeclaration]
 	{
-		states := []parseMatch[StatementDeclaration_SOption]{{end: pos}}
+		states := []parseMatch[StatementDeclaration_SOption]{{end: pos, buckets: buckets}}
 		states = extendMatches(states, p.parseStatement, func(value *StatementDeclaration_SOption, child *Statement) { value.Statement = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*StatementDeclaration]{value: &StatementDeclaration{Type: StatementDeclarationTypeS, S: &value}, end: state.end})
+			matches = append(matches, parseMatch[*StatementDeclaration]{value: &StatementDeclaration{Type: StatementDeclarationTypeS, S: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[StatementDeclaration_DOption]{{end: pos}}
+		states := []parseMatch[StatementDeclaration_DOption]{{end: pos, buckets: buckets}}
 		states = extendMatches(states, p.parseDeclaration, func(value *StatementDeclaration_DOption, child *Declaration) { value.Declaration = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*StatementDeclaration]{value: &StatementDeclaration{Type: StatementDeclarationTypeD, D: &value}, end: state.end})
+			matches = append(matches, parseMatch[*StatementDeclaration]{value: &StatementDeclaration{Type: StatementDeclarationTypeD, D: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	if p.cacheStatementDeclaration == nil {
-		p.cacheStatementDeclaration = map[int][]parseMatch[*StatementDeclaration]{}
+		p.cacheStatementDeclaration = map[parseKey][]parseMatch[*StatementDeclaration]{}
 	}
-	p.cacheStatementDeclaration[pos] = matches
+
+	p.cacheStatementDeclaration[key] = matches
 	return matches
 }
-func (p *parseState) parseSubExpr(pos int) []parseMatch[*SubExpr] {
-	if matches, ok := p.cacheSubExpr[pos]; ok {
+func (p *parseState) parseSubExpr(pos int, buckets *bucketEntry) []parseMatch[*SubExpr] {
+	key := parseKey{pos: pos, buckets: buckets}
+
+	if matches, ok := p.cacheSubExpr[key]; ok {
 		return matches
 	}
+
 	var matches []parseMatch[*SubExpr]
 	{
-		states := []parseMatch[SubExpr_ValueOption]{{end: pos}}
+		states := []parseMatch[SubExpr_ValueOption]{{end: pos, buckets: buckets}}
 		states = extendMatches(states, p.parseValue, func(value *SubExpr_ValueOption, child *Value) { value.Value = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*SubExpr]{value: &SubExpr{Type: SubExprTypeValue, Value: &value}, end: state.end})
+			matches = append(matches, parseMatch[*SubExpr]{value: &SubExpr{Type: SubExprTypeValue, Value: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[SubExpr_VariableOption]{{end: pos}}
+		states := []parseMatch[SubExpr_VariableOption]{{end: pos, buckets: buckets}}
 		states = extendMatches(states, p.parseSubVariableAccess, func(value *SubExpr_VariableOption, child *SubVariableAccess) { value.SubVariableAccess = child })
 		states = extendMatches(states, repeatedMatches(p.parseInnerSubVariableAccess, 0), func(value *SubExpr_VariableOption, child []*InnerSubVariableAccess) {
 			value.InnerSubVariableAccess = child
 		})
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*SubExpr]{value: &SubExpr{Type: SubExprTypeVariable, Variable: &value}, end: state.end})
+			matches = append(matches, parseMatch[*SubExpr]{value: &SubExpr{Type: SubExprTypeVariable, Variable: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[SubExpr_SizeofOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[SIZEOF] { return matchToken[SIZEOF](p, pos, "SIZEOF") }, func(value *SubExpr_SizeofOption, child SIZEOF) { value.SIZEOF = child })
-		states = extendMatches(states, func(pos int) []parseMatch[LPAREN] { return matchToken[LPAREN](p, pos, "LPAREN") }, func(value *SubExpr_SizeofOption, child LPAREN) { value.LPAREN = child })
+		states := []parseMatch[SubExpr_SizeofOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[SIZEOF] {
+			return matchToken[SIZEOF](p, pos, buckets, "SIZEOF", "")
+		}, func(value *SubExpr_SizeofOption, child SIZEOF) { value.SIZEOF = child })
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[LPAREN] {
+			return matchToken[LPAREN](p, pos, buckets, "LPAREN", "")
+		}, func(value *SubExpr_SizeofOption, child LPAREN) { value.LPAREN = child })
 		states = extendMatches(states, p.parseSizeofArgs, func(value *SubExpr_SizeofOption, child *SizeofArgs) { value.SizeofArgs = child })
-		states = extendMatches(states, func(pos int) []parseMatch[RPAREN] { return matchToken[RPAREN](p, pos, "RPAREN") }, func(value *SubExpr_SizeofOption, child RPAREN) { value.RPAREN = child })
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[RPAREN] {
+			return matchToken[RPAREN](p, pos, buckets, "RPAREN", "")
+		}, func(value *SubExpr_SizeofOption, child RPAREN) { value.RPAREN = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*SubExpr]{value: &SubExpr{Type: SubExprTypeSizeof, Sizeof: &value}, end: state.end})
+			matches = append(matches, parseMatch[*SubExpr]{value: &SubExpr{Type: SubExprTypeSizeof, Sizeof: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[SubExpr_ParensOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[LPAREN] { return matchToken[LPAREN](p, pos, "LPAREN") }, func(value *SubExpr_ParensOption, child LPAREN) { value.LPAREN = child })
+		states := []parseMatch[SubExpr_ParensOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[LPAREN] {
+			return matchToken[LPAREN](p, pos, buckets, "LPAREN", "")
+		}, func(value *SubExpr_ParensOption, child LPAREN) { value.LPAREN = child })
 		states = extendMatches(states, p.parseExpr, func(value *SubExpr_ParensOption, child *Expr) { value.Expr = child })
-		states = extendMatches(states, func(pos int) []parseMatch[RPAREN] { return matchToken[RPAREN](p, pos, "RPAREN") }, func(value *SubExpr_ParensOption, child RPAREN) { value.RPAREN = child })
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[RPAREN] {
+			return matchToken[RPAREN](p, pos, buckets, "RPAREN", "")
+		}, func(value *SubExpr_ParensOption, child RPAREN) { value.RPAREN = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*SubExpr]{value: &SubExpr{Type: SubExprTypeParens, Parens: &value}, end: state.end})
+			matches = append(matches, parseMatch[*SubExpr]{value: &SubExpr{Type: SubExprTypeParens, Parens: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[SubExpr_DerefOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[ASTERISKS] { return matchToken[ASTERISKS](p, pos, "ASTERISKS") }, func(value *SubExpr_DerefOption, child ASTERISKS) { value.ASTERISKS = child })
-		states = extendMatches(states, p.parseExpr, func(value *SubExpr_DerefOption, child *Expr) { value.Expr = child })
+		states := []parseMatch[SubExpr_DerefOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[ASTERISKS] {
+			return matchToken[ASTERISKS](p, pos, buckets, "ASTERISKS", "")
+		}, func(value *SubExpr_DerefOption, child ASTERISKS) { value.ASTERISKS = child })
+		states = extendMatches(states, p.parseSubExpr, func(value *SubExpr_DerefOption, child *SubExpr) { value.SubExpr = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*SubExpr]{value: &SubExpr{Type: SubExprTypeDeref, Deref: &value}, end: state.end})
+			matches = append(matches, parseMatch[*SubExpr]{value: &SubExpr{Type: SubExprTypeDeref, Deref: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[SubExpr_AddressOfOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[AMPERSAND] { return matchToken[AMPERSAND](p, pos, "AMPERSAND") }, func(value *SubExpr_AddressOfOption, child AMPERSAND) { value.AMPERSAND = child })
-		states = extendMatches(states, p.parseExpr, func(value *SubExpr_AddressOfOption, child *Expr) { value.Expr = child })
+		states := []parseMatch[SubExpr_AddressOfOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[AMPERSAND] {
+			return matchToken[AMPERSAND](p, pos, buckets, "AMPERSAND", "")
+		}, func(value *SubExpr_AddressOfOption, child AMPERSAND) { value.AMPERSAND = child })
+		states = extendMatches(states, p.parseSubExpr, func(value *SubExpr_AddressOfOption, child *SubExpr) { value.SubExpr = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*SubExpr]{value: &SubExpr{Type: SubExprTypeAddressOf, AddressOf: &value}, end: state.end})
+			matches = append(matches, parseMatch[*SubExpr]{value: &SubExpr{Type: SubExprTypeAddressOf, AddressOf: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[SubExpr_FuncCallOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[IDEN] { return matchToken[IDEN](p, pos, "IDEN") }, func(value *SubExpr_FuncCallOption, child IDEN) { value.IDEN = child })
-		states = extendMatches(states, func(pos int) []parseMatch[LPAREN] { return matchToken[LPAREN](p, pos, "LPAREN") }, func(value *SubExpr_FuncCallOption, child LPAREN) { value.LPAREN = child })
+		states := []parseMatch[SubExpr_FuncCallOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[IDEN] {
+			return matchToken[IDEN](p, pos, buckets, "IDEN", "")
+		}, func(value *SubExpr_FuncCallOption, child IDEN) { value.IDEN = child })
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[LPAREN] {
+			return matchToken[LPAREN](p, pos, buckets, "LPAREN", "")
+		}, func(value *SubExpr_FuncCallOption, child LPAREN) { value.LPAREN = child })
 		states = extendMatches(states, optionalMatch(p.parseParams), func(value *SubExpr_FuncCallOption, child *Params) { value.Params = child })
-		states = extendMatches(states, func(pos int) []parseMatch[RPAREN] { return matchToken[RPAREN](p, pos, "RPAREN") }, func(value *SubExpr_FuncCallOption, child RPAREN) { value.RPAREN = child })
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[RPAREN] {
+			return matchToken[RPAREN](p, pos, buckets, "RPAREN", "")
+		}, func(value *SubExpr_FuncCallOption, child RPAREN) { value.RPAREN = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*SubExpr]{value: &SubExpr{Type: SubExprTypeFuncCall, FuncCall: &value}, end: state.end})
+			matches = append(matches, parseMatch[*SubExpr]{value: &SubExpr{Type: SubExprTypeFuncCall, FuncCall: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[SubExpr_CastOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[LPAREN] { return matchToken[LPAREN](p, pos, "LPAREN") }, func(value *SubExpr_CastOption, child LPAREN) { value.LPAREN = child })
+		states := []parseMatch[SubExpr_CastOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[LPAREN] {
+			return matchToken[LPAREN](p, pos, buckets, "LPAREN", "")
+		}, func(value *SubExpr_CastOption, child LPAREN) { value.LPAREN = child })
 		states = extendMatches(states, p.parseParameterisedType, func(value *SubExpr_CastOption, child *ParameterisedType) { value.ParameterisedType = child })
-		states = extendMatches(states, func(pos int) []parseMatch[RPAREN] { return matchToken[RPAREN](p, pos, "RPAREN") }, func(value *SubExpr_CastOption, child RPAREN) { value.RPAREN = child })
-		states = extendMatches(states, p.parseExpr, func(value *SubExpr_CastOption, child *Expr) { value.Expr = child })
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[RPAREN] {
+			return matchToken[RPAREN](p, pos, buckets, "RPAREN", "")
+		}, func(value *SubExpr_CastOption, child RPAREN) { value.RPAREN = child })
+		states = extendMatches(states, p.parseSubExpr, func(value *SubExpr_CastOption, child *SubExpr) { value.SubExpr = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*SubExpr]{value: &SubExpr{Type: SubExprTypeCast, Cast: &value}, end: state.end})
+			matches = append(matches, parseMatch[*SubExpr]{value: &SubExpr{Type: SubExprTypeCast, Cast: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	if p.cacheSubExpr == nil {
-		p.cacheSubExpr = map[int][]parseMatch[*SubExpr]{}
+		p.cacheSubExpr = map[parseKey][]parseMatch[*SubExpr]{}
 	}
-	p.cacheSubExpr[pos] = matches
+
+	p.cacheSubExpr[key] = matches
 	return matches
 }
-func (p *parseState) parseSubVariableAccess(pos int) []parseMatch[*SubVariableAccess] {
-	if matches, ok := p.cacheSubVariableAccess[pos]; ok {
+func (p *parseState) parseSubVariableAccess(pos int, buckets *bucketEntry) []parseMatch[*SubVariableAccess] {
+	key := parseKey{pos: pos, buckets: buckets}
+
+	if matches, ok := p.cacheSubVariableAccess[key]; ok {
 		return matches
 	}
+
 	var matches []parseMatch[*SubVariableAccess]
 	{
-		states := []parseMatch[SubVariableAccess_VOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[IDEN] { return matchToken[IDEN](p, pos, "IDEN") }, func(value *SubVariableAccess_VOption, child IDEN) { value.IDEN = child })
+		states := []parseMatch[SubVariableAccess_VOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[IDEN] {
+			return matchToken[IDEN](p, pos, buckets, "IDEN", "")
+		}, func(value *SubVariableAccess_VOption, child IDEN) { value.IDEN = child })
 		states = extendMatches(states, repeatedMatches(p.parseArrayIndexAccess, 0), func(value *SubVariableAccess_VOption, child []*ArrayIndexAccess) { value.ArrayIndexAccess = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*SubVariableAccess]{value: &SubVariableAccess{Type: SubVariableAccessTypeV, V: &value}, end: state.end})
+			matches = append(matches, parseMatch[*SubVariableAccess]{value: &SubVariableAccess{Type: SubVariableAccessTypeV, V: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	if p.cacheSubVariableAccess == nil {
-		p.cacheSubVariableAccess = map[int][]parseMatch[*SubVariableAccess]{}
+		p.cacheSubVariableAccess = map[parseKey][]parseMatch[*SubVariableAccess]{}
 	}
-	p.cacheSubVariableAccess[pos] = matches
+
+	p.cacheSubVariableAccess[key] = matches
 	return matches
 }
-func (p *parseState) parseSwitchCases(pos int) []parseMatch[*SwitchCases] {
-	if matches, ok := p.cacheSwitchCases[pos]; ok {
+func (p *parseState) parseSwitchCases(pos int, buckets *bucketEntry) []parseMatch[*SwitchCases] {
+	key := parseKey{pos: pos, buckets: buckets}
+
+	if matches, ok := p.cacheSwitchCases[key]; ok {
 		return matches
 	}
+
 	var matches []parseMatch[*SwitchCases]
 	{
-		states := []parseMatch[SwitchCases_COption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[CASE] { return matchToken[CASE](p, pos, "CASE") }, func(value *SwitchCases_COption, child CASE) { value.CASE = child })
+		states := []parseMatch[SwitchCases_COption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[CASE] {
+			return matchToken[CASE](p, pos, buckets, "CASE", "")
+		}, func(value *SwitchCases_COption, child CASE) { value.CASE = child })
 		states = extendMatches(states, p.parseExpr, func(value *SwitchCases_COption, child *Expr) { value.Expr = child })
-		states = extendMatches(states, func(pos int) []parseMatch[COLON] { return matchToken[COLON](p, pos, "COLON") }, func(value *SwitchCases_COption, child COLON) { value.COLON = child })
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[COLON] {
+			return matchToken[COLON](p, pos, buckets, "COLON", "")
+		}, func(value *SwitchCases_COption, child COLON) { value.COLON = child })
 		states = extendMatches(states, repeatedMatches(p.parseStatement, 0), func(value *SwitchCases_COption, child []*Statement) { value.Statement = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*SwitchCases]{value: &SwitchCases{Type: SwitchCasesTypeC, C: &value}, end: state.end})
+			matches = append(matches, parseMatch[*SwitchCases]{value: &SwitchCases{Type: SwitchCasesTypeC, C: &value}, end: state.end, buckets: state.buckets})
+		}
+	}
+	{
+		states := []parseMatch[SwitchCases_DOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[DEFAULT] {
+			return matchToken[DEFAULT](p, pos, buckets, "DEFAULT", "")
+		}, func(value *SwitchCases_DOption, child DEFAULT) { value.DEFAULT = child })
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[COLON] {
+			return matchToken[COLON](p, pos, buckets, "COLON", "")
+		}, func(value *SwitchCases_DOption, child COLON) { value.COLON = child })
+		states = extendMatches(states, repeatedMatches(p.parseStatement, 0), func(value *SwitchCases_DOption, child []*Statement) { value.Statement = child })
+		for _, state := range states {
+			value := state.value
+			matches = append(matches, parseMatch[*SwitchCases]{value: &SwitchCases{Type: SwitchCasesTypeD, D: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	if p.cacheSwitchCases == nil {
-		p.cacheSwitchCases = map[int][]parseMatch[*SwitchCases]{}
+		p.cacheSwitchCases = map[parseKey][]parseMatch[*SwitchCases]{}
 	}
-	p.cacheSwitchCases[pos] = matches
+
+	p.cacheSwitchCases[key] = matches
 	return matches
 }
-func (p *parseState) parseType(pos int) []parseMatch[*Type] {
-	if matches, ok := p.cacheType[pos]; ok {
+func (p *parseState) parseType(pos int, buckets *bucketEntry) []parseMatch[*Type] {
+	key := parseKey{pos: pos, buckets: buckets}
+
+	if matches, ok := p.cacheType[key]; ok {
 		return matches
 	}
+
 	var matches []parseMatch[*Type]
 	{
-		states := []parseMatch[Type_IntOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[INT_TYPE] { return matchToken[INT_TYPE](p, pos, "INT_TYPE") }, func(value *Type_IntOption, child INT_TYPE) { value.INT_TYPE = child })
+		states := []parseMatch[Type_IntOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[INT_TYPE] {
+			return matchToken[INT_TYPE](p, pos, buckets, "INT_TYPE", "")
+		}, func(value *Type_IntOption, child INT_TYPE) { value.INT_TYPE = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*Type]{value: &Type{Type: TypeTypeInt, Int: &value}, end: state.end})
+			matches = append(matches, parseMatch[*Type]{value: &Type{Type: TypeTypeInt, Int: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[Type_UnsignedIntOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[UNSIGNED] { return matchToken[UNSIGNED](p, pos, "UNSIGNED") }, func(value *Type_UnsignedIntOption, child UNSIGNED) { value.UNSIGNED = child })
-		states = extendMatches(states, func(pos int) []parseMatch[INT_TYPE] { return matchToken[INT_TYPE](p, pos, "INT_TYPE") }, func(value *Type_UnsignedIntOption, child INT_TYPE) { value.INT_TYPE = child })
+		states := []parseMatch[Type_UnsignedIntOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[UNSIGNED] {
+			return matchToken[UNSIGNED](p, pos, buckets, "UNSIGNED", "")
+		}, func(value *Type_UnsignedIntOption, child UNSIGNED) { value.UNSIGNED = child })
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[INT_TYPE] {
+			return matchToken[INT_TYPE](p, pos, buckets, "INT_TYPE", "")
+		}, func(value *Type_UnsignedIntOption, child INT_TYPE) { value.INT_TYPE = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*Type]{value: &Type{Type: TypeTypeUnsignedInt, UnsignedInt: &value}, end: state.end})
+			matches = append(matches, parseMatch[*Type]{value: &Type{Type: TypeTypeUnsignedInt, UnsignedInt: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[Type_CharOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[CHAR_TYPE] { return matchToken[CHAR_TYPE](p, pos, "CHAR_TYPE") }, func(value *Type_CharOption, child CHAR_TYPE) { value.CHAR_TYPE = child })
+		states := []parseMatch[Type_CharOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[CHAR_TYPE] {
+			return matchToken[CHAR_TYPE](p, pos, buckets, "CHAR_TYPE", "")
+		}, func(value *Type_CharOption, child CHAR_TYPE) { value.CHAR_TYPE = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*Type]{value: &Type{Type: TypeTypeChar, Char: &value}, end: state.end})
+			matches = append(matches, parseMatch[*Type]{value: &Type{Type: TypeTypeChar, Char: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[Type_VoidOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[VOID] { return matchToken[VOID](p, pos, "VOID") }, func(value *Type_VoidOption, child VOID) { value.VOID = child })
+		states := []parseMatch[Type_VoidOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[VOID] {
+			return matchToken[VOID](p, pos, buckets, "VOID", "")
+		}, func(value *Type_VoidOption, child VOID) { value.VOID = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*Type]{value: &Type{Type: TypeTypeVoid, Void: &value}, end: state.end})
+			matches = append(matches, parseMatch[*Type]{value: &Type{Type: TypeTypeVoid, Void: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[Type_CustomOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[IDEN] { return matchToken[IDEN](p, pos, "IDEN") }, func(value *Type_CustomOption, child IDEN) { value.IDEN = child })
+		states := []parseMatch[Type_StructOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[STRUCT] {
+			return matchToken[STRUCT](p, pos, buckets, "STRUCT", "")
+		}, func(value *Type_StructOption, child STRUCT) { value.STRUCT = child })
+		states = extendMatches(states, optionalMatch(func(pos int, buckets *bucketEntry) []parseMatch[IDEN] {
+			return matchToken[IDEN](p, pos, buckets, "IDEN", "")
+		}), func(value *Type_StructOption, child IDEN) { value.IDEN = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*Type]{value: &Type{Type: TypeTypeCustom, Custom: &value}, end: state.end})
+			matches = append(matches, parseMatch[*Type]{value: &Type{Type: TypeTypeStruct, Struct: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[Type_StructOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[STRUCT] { return matchToken[STRUCT](p, pos, "STRUCT") }, func(value *Type_StructOption, child STRUCT) { value.STRUCT = child })
-		states = extendMatches(states, optionalMatch(func(pos int) []parseMatch[IDEN] { return matchToken[IDEN](p, pos, "IDEN") }), func(value *Type_StructOption, child IDEN) { value.IDEN = child })
-		for _, state := range states {
-			value := state.value
-			matches = append(matches, parseMatch[*Type]{value: &Type{Type: TypeTypeStruct, Struct: &value}, end: state.end})
-		}
-	}
-	{
-		states := []parseMatch[Type_ConstOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[CONST] { return matchToken[CONST](p, pos, "CONST") }, func(value *Type_ConstOption, child CONST) { value.CONST = child })
+		states := []parseMatch[Type_ConstOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[CONST] {
+			return matchToken[CONST](p, pos, buckets, "CONST", "")
+		}, func(value *Type_ConstOption, child CONST) { value.CONST = child })
 		states = extendMatches(states, p.parseType, func(value *Type_ConstOption, child *Type) { value.Type = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*Type]{value: &Type{Type: TypeTypeConst, Const: &value}, end: state.end})
+			matches = append(matches, parseMatch[*Type]{value: &Type{Type: TypeTypeConst, Const: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[Type_LongOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[LONG] { return matchToken[LONG](p, pos, "LONG") }, func(value *Type_LongOption, child LONG) { value.LONG = child })
-		states = extendMatches(states, func(pos int) []parseMatch[INT_TYPE] { return matchToken[INT_TYPE](p, pos, "INT_TYPE") }, func(value *Type_LongOption, child INT_TYPE) { value.INT_TYPE = child })
+		states := []parseMatch[Type_LongOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[LONG] {
+			return matchToken[LONG](p, pos, buckets, "LONG", "")
+		}, func(value *Type_LongOption, child LONG) { value.LONG = child })
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[INT_TYPE] {
+			return matchToken[INT_TYPE](p, pos, buckets, "INT_TYPE", "")
+		}, func(value *Type_LongOption, child INT_TYPE) { value.INT_TYPE = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*Type]{value: &Type{Type: TypeTypeLong, Long: &value}, end: state.end})
+			matches = append(matches, parseMatch[*Type]{value: &Type{Type: TypeTypeLong, Long: &value}, end: state.end, buckets: state.buckets})
+		}
+	}
+	{
+		states := []parseMatch[Type_CustomOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[string] { return matchBucket(p, pos, buckets, "1") }, func(value *Type_CustomOption, child string) { value.Bucket1 = child })
+		for _, state := range states {
+			value := state.value
+			matches = append(matches, parseMatch[*Type]{value: &Type{Type: TypeTypeCustom, Custom: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	if p.cacheType == nil {
-		p.cacheType = map[int][]parseMatch[*Type]{}
+		p.cacheType = map[parseKey][]parseMatch[*Type]{}
 	}
-	p.cacheType[pos] = matches
+
+	p.cacheType[key] = matches
 	return matches
 }
-func (p *parseState) parseTypeArgs(pos int) []parseMatch[*TypeArgs] {
-	if matches, ok := p.cacheTypeArgs[pos]; ok {
+func (p *parseState) parseTypeArgs(pos int, buckets *bucketEntry) []parseMatch[*TypeArgs] {
+	key := parseKey{pos: pos, buckets: buckets}
+
+	if matches, ok := p.cacheTypeArgs[key]; ok {
 		return matches
 	}
+
 	var matches []parseMatch[*TypeArgs]
 	{
-		states := []parseMatch[TypeArgs_PointerOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[ASTERISKS] { return matchToken[ASTERISKS](p, pos, "ASTERISKS") }, func(value *TypeArgs_PointerOption, child ASTERISKS) { value.ASTERISKS = child })
+		states := []parseMatch[TypeArgs_PointerOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[ASTERISKS] {
+			return matchToken[ASTERISKS](p, pos, buckets, "ASTERISKS", "")
+		}, func(value *TypeArgs_PointerOption, child ASTERISKS) { value.ASTERISKS = child })
 		states = extendMatches(states, p.parseTypeArgs, func(value *TypeArgs_PointerOption, child *TypeArgs) { value.TypeArgs = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*TypeArgs]{value: &TypeArgs{Type: TypeArgsTypePointer, Pointer: &value}, end: state.end})
+			matches = append(matches, parseMatch[*TypeArgs]{value: &TypeArgs{Type: TypeArgsTypePointer, Pointer: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[TypeArgs_ArrayOption]{{end: pos}}
+		states := []parseMatch[TypeArgs_ArrayOption]{{end: pos, buckets: buckets}}
 		states = extendMatches(states, repeatedMatches(p.parseArrayIndexDef, 0), func(value *TypeArgs_ArrayOption, child []*ArrayIndexDef) { value.ArrayIndexDef = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*TypeArgs]{value: &TypeArgs{Type: TypeArgsTypeArray, Array: &value}, end: state.end})
+			matches = append(matches, parseMatch[*TypeArgs]{value: &TypeArgs{Type: TypeArgsTypeArray, Array: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	if p.cacheTypeArgs == nil {
-		p.cacheTypeArgs = map[int][]parseMatch[*TypeArgs]{}
+		p.cacheTypeArgs = map[parseKey][]parseMatch[*TypeArgs]{}
 	}
-	p.cacheTypeArgs[pos] = matches
+
+	p.cacheTypeArgs[key] = matches
 	return matches
 }
-func (p *parseState) parseValue(pos int) []parseMatch[*Value] {
-	if matches, ok := p.cacheValue[pos]; ok {
+func (p *parseState) parseTypedefVariableDef(pos int, buckets *bucketEntry) []parseMatch[*TypedefVariableDef] {
+	key := parseKey{pos: pos, buckets: buckets}
+
+	if matches, ok := p.cacheTypedefVariableDef[key]; ok {
 		return matches
 	}
+
+	var matches []parseMatch[*TypedefVariableDef]
+	{
+		states := []parseMatch[TypedefVariableDef_PointerOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[ASTERISKS] {
+			return matchToken[ASTERISKS](p, pos, buckets, "ASTERISKS", "")
+		}, func(value *TypedefVariableDef_PointerOption, child ASTERISKS) { value.ASTERISKS = child })
+		states = extendMatches(states, p.parseTypedefVariableDef, func(value *TypedefVariableDef_PointerOption, child *TypedefVariableDef) {
+			value.TypedefVariableDef = child
+		})
+		for _, state := range states {
+			value := state.value
+			matches = append(matches, parseMatch[*TypedefVariableDef]{value: &TypedefVariableDef{Type: TypedefVariableDefTypePointer, Pointer: &value}, end: state.end, buckets: state.buckets})
+		}
+	}
+	{
+		states := []parseMatch[TypedefVariableDef_VariableOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[IDEN] {
+			return matchToken[IDEN](p, pos, buckets, "IDEN", "1")
+		}, func(value *TypedefVariableDef_VariableOption, child IDEN) { value.IDEN = child })
+		states = extendMatches(states, repeatedMatches(p.parseArrayIndexDef, 0), func(value *TypedefVariableDef_VariableOption, child []*ArrayIndexDef) { value.ArrayIndexDef = child })
+		for _, state := range states {
+			value := state.value
+			matches = append(matches, parseMatch[*TypedefVariableDef]{value: &TypedefVariableDef{Type: TypedefVariableDefTypeVariable, Variable: &value}, end: state.end, buckets: state.buckets})
+		}
+	}
+	if p.cacheTypedefVariableDef == nil {
+		p.cacheTypedefVariableDef = map[parseKey][]parseMatch[*TypedefVariableDef]{}
+	}
+
+	p.cacheTypedefVariableDef[key] = matches
+	return matches
+}
+func (p *parseState) parseValue(pos int, buckets *bucketEntry) []parseMatch[*Value] {
+	key := parseKey{pos: pos, buckets: buckets}
+
+	if matches, ok := p.cacheValue[key]; ok {
+		return matches
+	}
+
 	var matches []parseMatch[*Value]
 	{
-		states := []parseMatch[Value_IntOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[NUM] { return matchToken[NUM](p, pos, "NUM") }, func(value *Value_IntOption, child NUM) { value.NUM = child })
+		states := []parseMatch[Value_IntOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[NUM] {
+			return matchToken[NUM](p, pos, buckets, "NUM", "")
+		}, func(value *Value_IntOption, child NUM) { value.NUM = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*Value]{value: &Value{Type: ValueTypeInt, Int: &value}, end: state.end})
+			matches = append(matches, parseMatch[*Value]{value: &Value{Type: ValueTypeInt, Int: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[Value_StrOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[STR] { return matchToken[STR](p, pos, "STR") }, func(value *Value_StrOption, child STR) { value.STR = child })
+		states := []parseMatch[Value_StrOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[STR] {
+			return matchToken[STR](p, pos, buckets, "STR", "")
+		}, func(value *Value_StrOption, child STR) { value.STR = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*Value]{value: &Value{Type: ValueTypeStr, Str: &value}, end: state.end})
+			matches = append(matches, parseMatch[*Value]{value: &Value{Type: ValueTypeStr, Str: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[Value_CharOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[CHAR] { return matchToken[CHAR](p, pos, "CHAR") }, func(value *Value_CharOption, child CHAR) { value.CHAR = child })
+		states := []parseMatch[Value_CharOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[CHAR] {
+			return matchToken[CHAR](p, pos, buckets, "CHAR", "")
+		}, func(value *Value_CharOption, child CHAR) { value.CHAR = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*Value]{value: &Value{Type: ValueTypeChar, Char: &value}, end: state.end})
+			matches = append(matches, parseMatch[*Value]{value: &Value{Type: ValueTypeChar, Char: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[Value_CompLitOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[LPAREN] { return matchToken[LPAREN](p, pos, "LPAREN") }, func(value *Value_CompLitOption, child LPAREN) { value.LPAREN = child })
+		states := []parseMatch[Value_CompLitOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[LPAREN] {
+			return matchToken[LPAREN](p, pos, buckets, "LPAREN", "")
+		}, func(value *Value_CompLitOption, child LPAREN) { value.LPAREN = child })
 		states = extendMatches(states, p.parseType, func(value *Value_CompLitOption, child *Type) { value.Type = child })
 		states = extendMatches(states, repeatedMatches(p.parseArrayIndexDef, 0), func(value *Value_CompLitOption, child []*ArrayIndexDef) { value.ArrayIndexDef = child })
-		states = extendMatches(states, func(pos int) []parseMatch[RPAREN] { return matchToken[RPAREN](p, pos, "RPAREN") }, func(value *Value_CompLitOption, child RPAREN) { value.RPAREN = child })
-		states = extendMatches(states, func(pos int) []parseMatch[LBRACE] { return matchToken[LBRACE](p, pos, "LBRACE") }, func(value *Value_CompLitOption, child LBRACE) { value.LBRACE = child })
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[RPAREN] {
+			return matchToken[RPAREN](p, pos, buckets, "RPAREN", "")
+		}, func(value *Value_CompLitOption, child RPAREN) { value.RPAREN = child })
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[LBRACE] {
+			return matchToken[LBRACE](p, pos, buckets, "LBRACE", "")
+		}, func(value *Value_CompLitOption, child LBRACE) { value.LBRACE = child })
 		states = extendMatches(states, optionalMatch(p.parseCompEntries), func(value *Value_CompLitOption, child *CompEntries) { value.CompEntries = child })
-		states = extendMatches(states, func(pos int) []parseMatch[RBRACE] { return matchToken[RBRACE](p, pos, "RBRACE") }, func(value *Value_CompLitOption, child RBRACE) { value.RBRACE = child })
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[RBRACE] {
+			return matchToken[RBRACE](p, pos, buckets, "RBRACE", "")
+		}, func(value *Value_CompLitOption, child RBRACE) { value.RBRACE = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*Value]{value: &Value{Type: ValueTypeCompLit, CompLit: &value}, end: state.end})
+			matches = append(matches, parseMatch[*Value]{value: &Value{Type: ValueTypeCompLit, CompLit: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	if p.cacheValue == nil {
-		p.cacheValue = map[int][]parseMatch[*Value]{}
+		p.cacheValue = map[parseKey][]parseMatch[*Value]{}
 	}
-	p.cacheValue[pos] = matches
+
+	p.cacheValue[key] = matches
 	return matches
 }
-func (p *parseState) parseVarDec(pos int) []parseMatch[*VarDec] {
-	if matches, ok := p.cacheVarDec[pos]; ok {
+func (p *parseState) parseVarDec(pos int, buckets *bucketEntry) []parseMatch[*VarDec] {
+	key := parseKey{pos: pos, buckets: buckets}
+
+	if matches, ok := p.cacheVarDec[key]; ok {
 		return matches
 	}
+
 	var matches []parseMatch[*VarDec]
 	{
-		states := []parseMatch[VarDec_VarDecOption]{{end: pos}}
+		states := []parseMatch[VarDec_VarDecOption]{{end: pos, buckets: buckets}}
 		states = extendMatches(states, p.parseType, func(value *VarDec_VarDecOption, child *Type) { value.Type = child })
 		states = extendMatches(states, p.parseVariableDef, func(value *VarDec_VarDecOption, child *VariableDef) { value.VariableDef = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*VarDec]{value: &VarDec{Type: VarDecTypeVarDec, VarDec: &value}, end: state.end})
+			matches = append(matches, parseMatch[*VarDec]{value: &VarDec{Type: VarDecTypeVarDec, VarDec: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	if p.cacheVarDec == nil {
-		p.cacheVarDec = map[int][]parseMatch[*VarDec]{}
+		p.cacheVarDec = map[parseKey][]parseMatch[*VarDec]{}
 	}
-	p.cacheVarDec[pos] = matches
+
+	p.cacheVarDec[key] = matches
 	return matches
 }
-func (p *parseState) parseVarDecColon(pos int) []parseMatch[*VarDecColon] {
-	if matches, ok := p.cacheVarDecColon[pos]; ok {
+func (p *parseState) parseVarDecColon(pos int, buckets *bucketEntry) []parseMatch[*VarDecColon] {
+	key := parseKey{pos: pos, buckets: buckets}
+
+	if matches, ok := p.cacheVarDecColon[key]; ok {
 		return matches
 	}
+
 	var matches []parseMatch[*VarDecColon]
 	{
-		states := []parseMatch[VarDecColon_COption]{{end: pos}}
+		states := []parseMatch[VarDecColon_COption]{{end: pos, buckets: buckets}}
 		states = extendMatches(states, p.parseVarDec, func(value *VarDecColon_COption, child *VarDec) { value.VarDec = child })
-		states = extendMatches(states, func(pos int) []parseMatch[SEMI] { return matchToken[SEMI](p, pos, "SEMI") }, func(value *VarDecColon_COption, child SEMI) { value.SEMI = child })
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[SEMI] {
+			return matchToken[SEMI](p, pos, buckets, "SEMI", "")
+		}, func(value *VarDecColon_COption, child SEMI) { value.SEMI = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*VarDecColon]{value: &VarDecColon{Type: VarDecColonTypeC, C: &value}, end: state.end})
+			matches = append(matches, parseMatch[*VarDecColon]{value: &VarDecColon{Type: VarDecColonTypeC, C: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	if p.cacheVarDecColon == nil {
-		p.cacheVarDecColon = map[int][]parseMatch[*VarDecColon]{}
+		p.cacheVarDecColon = map[parseKey][]parseMatch[*VarDecColon]{}
 	}
-	p.cacheVarDecColon[pos] = matches
+
+	p.cacheVarDecColon[key] = matches
 	return matches
 }
-func (p *parseState) parseVariableDef(pos int) []parseMatch[*VariableDef] {
-	if matches, ok := p.cacheVariableDef[pos]; ok {
+func (p *parseState) parseVariableDef(pos int, buckets *bucketEntry) []parseMatch[*VariableDef] {
+	key := parseKey{pos: pos, buckets: buckets}
+
+	if matches, ok := p.cacheVariableDef[key]; ok {
 		return matches
 	}
+
 	var matches []parseMatch[*VariableDef]
 	{
-		states := []parseMatch[VariableDef_PointerOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[ASTERISKS] { return matchToken[ASTERISKS](p, pos, "ASTERISKS") }, func(value *VariableDef_PointerOption, child ASTERISKS) { value.ASTERISKS = child })
+		states := []parseMatch[VariableDef_PointerOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[ASTERISKS] {
+			return matchToken[ASTERISKS](p, pos, buckets, "ASTERISKS", "")
+		}, func(value *VariableDef_PointerOption, child ASTERISKS) { value.ASTERISKS = child })
 		states = extendMatches(states, p.parseVariableDef, func(value *VariableDef_PointerOption, child *VariableDef) { value.VariableDef = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*VariableDef]{value: &VariableDef{Type: VariableDefTypePointer, Pointer: &value}, end: state.end})
+			matches = append(matches, parseMatch[*VariableDef]{value: &VariableDef{Type: VariableDefTypePointer, Pointer: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	{
-		states := []parseMatch[VariableDef_VariableOption]{{end: pos}}
-		states = extendMatches(states, func(pos int) []parseMatch[IDEN] { return matchToken[IDEN](p, pos, "IDEN") }, func(value *VariableDef_VariableOption, child IDEN) { value.IDEN = child })
+		states := []parseMatch[VariableDef_VariableOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[IDEN] {
+			return matchToken[IDEN](p, pos, buckets, "IDEN", "")
+		}, func(value *VariableDef_VariableOption, child IDEN) { value.IDEN = child })
 		states = extendMatches(states, repeatedMatches(p.parseArrayIndexDef, 0), func(value *VariableDef_VariableOption, child []*ArrayIndexDef) { value.ArrayIndexDef = child })
 		for _, state := range states {
 			value := state.value
-			matches = append(matches, parseMatch[*VariableDef]{value: &VariableDef{Type: VariableDefTypeVariable, Variable: &value}, end: state.end})
+			matches = append(matches, parseMatch[*VariableDef]{value: &VariableDef{Type: VariableDefTypeVariable, Variable: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
 	if p.cacheVariableDef == nil {
-		p.cacheVariableDef = map[int][]parseMatch[*VariableDef]{}
+		p.cacheVariableDef = map[parseKey][]parseMatch[*VariableDef]{}
 	}
-	p.cacheVariableDef[pos] = matches
+
+	p.cacheVariableDef[key] = matches
 	return matches
 }

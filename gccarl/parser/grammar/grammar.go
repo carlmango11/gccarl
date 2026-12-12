@@ -13,6 +13,9 @@ type RuleName string
 type OptionName string
 type Identifier string
 
+// BucketID is a canonical nonnegative decimal bucket number.
+type BucketID string
+
 type Cardinality int
 
 const (
@@ -36,9 +39,11 @@ func (c Cardinality) String() string {
 }
 
 type Part struct {
-	Cardinality Cardinality
-	Token       tokens.Name
-	Rule        RuleName
+	CaptureBucket BucketID
+	MatchBucket   BucketID
+	Cardinality   Cardinality
+	Token         tokens.Name
+	Rule          RuleName
 }
 
 func (t Part) IsRule() bool {
@@ -76,7 +81,7 @@ func Parse(input io.Reader) (map[RuleName]*Rule, error) {
 				return nil, fmt.Errorf("option before rule: %s", line)
 			}
 			line = strings.TrimSpace(line)
-			bits := strings.Split(line, ":")
+			bits := strings.SplitN(line, ":", 2)
 
 			if len(bits) != 2 {
 				return nil, fmt.Errorf("invalid syntax: %s", line)
@@ -94,7 +99,12 @@ func Parse(input io.Reader) (map[RuleName]*Rule, error) {
 
 			tokens := make([]*Part, len(tokenStrs))
 			for i, tokenStr := range tokenStrs {
-				tokens[i] = parseToken(tokenStr)
+				part, err := parseToken(tokenStr)
+				if err != nil {
+					return nil, fmt.Errorf("rule %q, option %q: %w", ruleName, label, err)
+				}
+
+				tokens[i] = part
 			}
 
 			option := &Option{
@@ -154,7 +164,7 @@ func validate(rules map[RuleName]*Rule) error {
 	return nil
 }
 
-func parseToken(s string) *Part {
+func parseToken(s string) (*Part, error) {
 	var card Cardinality
 
 	if strings.HasSuffix(s, "*") {
@@ -172,11 +182,55 @@ func parseToken(s string) *Part {
 		Cardinality: card,
 	}
 
+	if strings.HasPrefix(s, "#") {
+		bucket, err := parseBucketID(s[1:])
+		if err != nil {
+			return nil, err
+		}
+
+		t.MatchBucket = bucket
+		return t, nil
+	}
+
+	if token, bucket, ok := strings.Cut(s, ":"); ok {
+		if token == "" || strings.ToUpper(token) != token {
+			return nil, fmt.Errorf("bucket capture requires a token: %q", s)
+		}
+
+		id, err := parseBucketID(bucket)
+		if err != nil {
+			return nil, err
+		}
+
+		t.Token = tokens.Name(token)
+		t.CaptureBucket = id
+		return t, nil
+	}
+
 	if strings.ToUpper(s) == s {
 		t.Token = tokens.Name(s)
 	} else {
 		t.Rule = RuleName(s)
 	}
 
-	return t
+	return t, nil
+}
+
+func parseBucketID(s string) (BucketID, error) {
+	if s == "" {
+		return "", fmt.Errorf("empty bucket number")
+	}
+
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return "", fmt.Errorf("invalid bucket number %q", s)
+		}
+	}
+
+	id := strings.TrimLeft(s, "0")
+	if id == "" {
+		id = "0"
+	}
+
+	return BucketID(id), nil
 }

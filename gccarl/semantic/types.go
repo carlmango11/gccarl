@@ -11,9 +11,14 @@ type (
 )
 
 type Var struct {
-	ID   VarID
-	Name VarName
-	Type Type
+	ID    VarID
+	Name  VarName
+	Type  Type
+	Const bool
+}
+
+func (v Var) String() string {
+	return string(v.Name)
 }
 
 type TypeName string
@@ -95,7 +100,8 @@ func (p PrimitiveType) Signed() bool {
 type Kind int
 
 const (
-	KindVoid Kind = iota
+	KindUnset Kind = iota
+	KindVoid
 	KindPrimitive
 	KindStruct
 	KindArray
@@ -247,6 +253,7 @@ type FuncDef struct {
 	ReturnType Type
 	Name       FuncName
 	Params     []Var
+	Variadic   bool
 	Statements []*Statement
 }
 
@@ -266,6 +273,7 @@ type Statement struct {
 	Expr        *Expr
 	Return      *Expr
 	Break       bool
+	Continue    bool
 	If          *If
 	Loop        *Loop
 	Compound    *Compound
@@ -273,8 +281,9 @@ type Statement struct {
 }
 
 type Switch struct {
-	Check *Expr
-	Cases []*SwitchCase
+	Check   *Expr
+	Cases   []*SwitchCase
+	Default []*Statement
 }
 
 type SwitchCase struct {
@@ -396,7 +405,7 @@ func (e *Expr) String() string {
 	case e.Assign != nil:
 		s.WriteString("assign")
 	case e.Deref != nil:
-		s.WriteString("deref")
+		s.WriteString("*" + e.Deref.String())
 	case e.Numeric != nil:
 		s.WriteString("numeric")
 	case e.FuncCall != nil:
@@ -406,18 +415,21 @@ func (e *Expr) String() string {
 	case e.Literal != nil:
 		s.WriteString("literal")
 	case e.Var != nil:
-		s.WriteString("var")
+		s.WriteString(e.Var.String())
 	case e.Index != nil:
 		s.WriteString("index")
+	case e.Field != nil:
+		f := e.Field.Expr.String() + "."
+		s.WriteString(fmt.Sprintf("%v%v", f, e.Field.Field))
 	default:
-		s.WriteString(fmt.Sprintf("unlisted"))
+		s.WriteString(fmt.Sprintf("unlisted %v", e.Type))
 	}
 
 	return s.String()
 }
 
 func (e *Expr) Writeable() bool {
-	if e.Var != nil {
+	if e.Var != nil || e.Field != nil {
 		return true
 	}
 

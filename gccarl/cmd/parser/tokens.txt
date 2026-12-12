@@ -45,6 +45,8 @@ THREE_FULL_STOPS: '...'
 
 RETURN: 'return'
 BREAK: 'break'
+DEFAULT: 'default'
+CONTINUE: 'continue'
 IF: 'if'
 ELSE: 'else'
 WHILE: 'while'

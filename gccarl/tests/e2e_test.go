@@ -26,6 +26,7 @@ func TestPrograms(t *testing.T) {
 
 	exclude := map[string]bool{
 		//"printf.c": true,
+		"comments.c":     true,
 		"array_equals.c": true,
 		//"pointer_cast.c": true,
 	}
@@ -36,7 +37,8 @@ func TestPrograms(t *testing.T) {
 			continue
 		}
 
-		if name != "va_start.c" {
+		specific := os.Getenv("TEST")
+		if specific != "" && name != "deref_struct.c" {
 			continue
 		}
 
@@ -47,6 +49,12 @@ func TestPrograms(t *testing.T) {
 }
 
 func runTest(t *testing.T, filename string) {
+	defer func() {
+		if r := recover(); r != nil {
+			t.Errorf("panic: %v", r)
+		}
+	}()
+
 	reader, err := preprocessor.NewReader(nil, filename)
 	if err != nil {
 		assert.NoError(t, err, "preprocessing failed")

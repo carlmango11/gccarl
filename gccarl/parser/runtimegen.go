@@ -50,7 +50,7 @@ func (p *Parser) Generate(tokenInput io.Reader, outDir, packageName string) erro
 	code.WriteString("\ntype parseState struct { tokens []*tokens.Token; farthest int; expected map[string]bool\n")
 	for _, name := range sortedRules(p.grammar) {
 		n := kebabToCamel(string(name))
-		fmt.Fprintf(&code, "cache%s map[int][]parseMatch[*%s]\n", n, n)
+		fmt.Fprintf(&code, "cache%s map[parseKey][]parseMatch[*%s]\n", n, n)
 	}
 	code.WriteString("}\n")
 	for _, name := range sortedRules(p.grammar) {
@@ -90,6 +90,10 @@ func partFields(parts []*grammar.Part) []string {
 	counts := map[string]int{}
 	for i, p := range parts {
 		names[i] = string(p.Token)
+		if p.MatchBucket != "" {
+			names[i] = "Bucket" + string(p.MatchBucket)
+		}
+
 		if p.IsRule() {
 			names[i] = optionRuleFieldName(p.Rule)
 		}
@@ -107,6 +111,10 @@ func partFields(parts []*grammar.Part) []string {
 
 func partType(part *grammar.Part) string {
 	name := string(part.Token)
+	if part.MatchBucket != "" {
+		name = "string"
+	}
+
 	if part.IsRule() {
 		name = "*" + optionRuleFieldName(part.Rule)
 	}
@@ -118,18 +126,20 @@ func partType(part *grammar.Part) string {
 
 func (g *Generator) generateParserRule(code *strings.Builder, rule grammar.RuleName) {
 	name := kebabToCamel(string(rule))
-	fmt.Fprintf(code, "func (p *parseState) parse%s(pos int) []parseMatch[*%s] {\n", name, name)
-	fmt.Fprintf(code, "if matches, ok := p.cache%s[pos]; ok { return matches }; var matches []parseMatch[*%s]\n", name, name)
+	fmt.Fprintf(code, "func (p *parseState) parse%s(pos int, buckets *bucketEntry) []parseMatch[*%s] {\n", name, name)
+	fmt.Fprintf(code, "key := parseKey{pos:pos, buckets:buckets}\n\nif matches, ok := p.cache%s[key]; ok { return matches }\n\nvar matches []parseMatch[*%s]\n", name, name)
 	for _, option := range g.grammar[rule].Options {
 		typ := optionStruct(rule, option.Name)
 		fields := partFields(option.Parts)
-		fmt.Fprintf(code, "{ states := []parseMatch[%s]{{end:pos}}\n", typ)
+		fmt.Fprintf(code, "{ states := []parseMatch[%s]{{end:pos, buckets:buckets}}\n", typ)
 		for i, part := range option.Parts {
 			var parse string
 			if part.IsRule() {
 				parse = "p.parse" + optionRuleFieldName(part.Rule)
+			} else if part.MatchBucket != "" {
+				parse = fmt.Sprintf("func(pos int, buckets *bucketEntry) []parseMatch[string] { return matchBucket(p,pos,buckets,%q) }", part.MatchBucket)
 			} else {
-				parse = fmt.Sprintf("func(pos int) []parseMatch[%s] { return matchToken[%s](p,pos,%q) }", part.Token, part.Token, part.Token)
+				parse = fmt.Sprintf("func(pos int, buckets *bucketEntry) []parseMatch[%s] { return matchToken[%s](p,pos,buckets,%q,%q) }", part.Token, part.Token, part.Token, part.CaptureBucket)
 			}
 			switch part.Cardinality {
 			case grammar.CardZeroOrOne:
@@ -141,9 +151,9 @@ func (g *Generator) generateParserRule(code *strings.Builder, rule grammar.RuleN
 			}
 			fmt.Fprintf(code, "states = extendMatches(states, %s, func(value *%s, child %s) { value.%s = child })\n", parse, typ, partType(part), fields[i])
 		}
-		fmt.Fprintf(code, "for _, state := range states { value := state.value; matches = append(matches, parseMatch[*%s]{value:&%s{Type:%s, %s:&value},end:state.end}) }\n}\n", name, name, typeEnumField(rule, option.Name), optionField(option.Name))
+		fmt.Fprintf(code, "for _, state := range states { value := state.value; matches = append(matches, parseMatch[*%s]{value:&%s{Type:%s, %s:&value},end:state.end,buckets:state.buckets}) }\n}\n", name, name, typeEnumField(rule, option.Name), optionField(option.Name))
 	}
-	fmt.Fprintf(code, "if p.cache%s == nil { p.cache%s = map[int][]parseMatch[*%s]{} }; p.cache%s[pos] = matches; return matches\n}\n", name, name, name, name)
+	fmt.Fprintf(code, "if p.cache%s == nil { p.cache%s = map[parseKey][]parseMatch[*%s]{} }\n\np.cache%s[key] = matches\nreturn matches\n}\n", name, name, name, name)
 }
 
 func validateGeneration(rules map[grammar.RuleName]*grammar.Rule, definitions []*tokens.TokenDef, packageName string) error {
@@ -153,7 +163,7 @@ func validateGeneration(rules map[grammar.RuleName]*grammar.Rule, definitions []
 	if rules["main"] == nil {
 		return fmt.Errorf("grammar requires a main rule")
 	}
-	symbols := map[string]bool{"Parse": true, "parseState": true, "parseMatch": true, "TokenDefinitions": true, "matchToken": true, "extendMatches": true, "optionalMatch": true, "repeatedMatches": true, "tokens": true, "fmt": true, "io": true, "sort": true, "strings": true, "regexp": true, "json": true}
+	symbols := map[string]bool{"bucketEntry": true, "parseKey": true, "matchBucket": true, "Parse": true, "parseState": true, "parseMatch": true, "TokenDefinitions": true, "matchToken": true, "extendMatches": true, "optionalMatch": true, "repeatedMatches": true, "tokens": true, "fmt": true, "io": true, "sort": true, "strings": true, "regexp": true, "json": true}
 	add := func(name string) error {
 		if !gotoken.IsIdentifier(name) || name == "_" {
 			return fmt.Errorf("invalid generated identifier %q", name)
@@ -200,7 +210,7 @@ func validateGeneration(rules map[grammar.RuleName]*grammar.Rule, definitions []
 				fields[field] = true
 			}
 			for _, part := range option.Parts {
-				if part.IsRule() {
+				if part.IsRule() || part.MatchBucket != "" {
 					continue
 				}
 				if !known[part.Token] {

@@ -102,19 +102,27 @@ func (b *builder) toFuncDef(f *cparser.DecDef_FuncDefOption) (*FuncDef, error) {
 	b.funcs[f.IDEN] = returnType
 
 	var paramVars []Var
-	if f.ParamsDef != nil {
+	var variadic bool
+
+	if f.ParamsDef != nil && f.ParamsDef.Type != cparser.ParamsDefTypeVoid {
 		ps := []*cparser.ParamDef{f.ParamsDef.Params.ParamDef}
 		for _, x := range f.ParamsDef.Params.CommaParamDef {
 			ps = append(ps, x.Param.ParamDef)
 		}
 
 		for _, astParam := range ps {
-			v, err := b.declareVar(astParam.Param.Type, astParam.Param.VariableDef, true)
-			if err != nil {
-				return nil, err
-			}
+			switch astParam.Type {
+			case cparser.ParamDefTypeParam:
+				v, err := b.declareVar(astParam.Param.Type, astParam.Param.VariableDef, true)
+				if err != nil {
+					return nil, err
+				}
 
-			paramVars = append(paramVars, v)
+				paramVars = append(paramVars, v)
+
+			case cparser.ParamDefTypeVariadic:
+				variadic = true // TODO check it's last
+			}
 		}
 	}
 
@@ -140,6 +148,7 @@ func (b *builder) toFuncDef(f *cparser.DecDef_FuncDefOption) (*FuncDef, error) {
 		ReturnType: returnType,
 		Name:       FuncName(f.IDEN),
 		Params:     paramVars,
+		Variadic:   variadic,
 		Statements: statements,
 	}, nil
 }
@@ -162,7 +171,7 @@ func (b *builder) declareVar(astType *cparser.Type, v *cparser.VariableDef, isPa
 		return Var{}, fmt.Errorf("variable %s already declared", varName)
 	}
 
-	newVar := b.newVar(varName, typ)
+	newVar := b.newVar(varName, typ, false) // TODO; handle const
 
 	b.scope().vars[varName] = newVar
 
@@ -216,6 +225,8 @@ func astTypeToPrim(typ *cparser.Type) PrimitiveType {
 		return PrimUInt32
 	case cparser.TypeTypeLong:
 		return PrimInt64
+	case cparser.TypeTypeConst:
+		return astTypeToPrim(typ.Const.Type)
 	default:
 		// custom
 		panic("impl")
@@ -293,10 +304,23 @@ func (b *builder) toStatement(s *cparser.Statement) (*Statement, error) {
 		return &Statement{
 			DeclareInit: a,
 		}, nil
+	case cparser.StatementTypeBreak:
+		return &Statement{
+			Break: true,
+		}, nil
+	case cparser.StatementTypeContinue:
+		return &Statement{
+			Continue: true,
+		}, nil
 	case cparser.StatementTypeReturn:
-		expr, err := b.toExpr(s.Return.Expr)
-		if err != nil {
-			return nil, err
+		var expr *Expr
+
+		if s.Return.Expr != nil {
+			var err error
+			expr, err = b.toExpr(s.Return.Expr)
+			if err != nil {
+				return nil, err
+			}
 		}
 
 		return &Statement{
@@ -398,7 +422,7 @@ func (b *builder) fromSubExpr(sub *cparser.SubExpr) (*Expr, error) {
 			FuncCall: fc,
 		}, nil
 	case cparser.SubExprTypeAddressOf:
-		expr, err := b.toExpr(sub.AddressOf.Expr)
+		expr, err := b.fromSubExpr(sub.AddressOf.SubExpr)
 		if err != nil {
 			return nil, err
 		}
@@ -415,7 +439,7 @@ func (b *builder) fromSubExpr(sub *cparser.SubExpr) (*Expr, error) {
 			AddressOf: expr,
 		}, nil
 	case cparser.SubExprTypeDeref:
-		expr, err := b.toExpr(sub.Deref.Expr)
+		expr, err := b.fromSubExpr(sub.Deref.SubExpr)
 		if err != nil {
 			return nil, err
 		}
@@ -482,15 +506,21 @@ func (b *builder) fromSubExpr(sub *cparser.SubExpr) (*Expr, error) {
 				return nil, fmt.Errorf("expected \\ in char %s", chStr)
 			}
 
-			unquoted, err := strconv.Unquote(`"` + string(chStr) + `"`)
-			if err != nil {
-				return nil, err
+			// \0 is a null character which should just be 0
+			var charByte byte
+			if chStr != `\0` {
+				unquoted, err := strconv.Unquote(`"` + string(chStr) + `"`)
+				if err != nil {
+					return nil, fmt.Errorf("error unquoting: %w", err)
+				}
+
+				charByte = unquoted[0]
 			}
 
 			return &Expr{
 				Type: charType(),
 				Literal: &Literal{
-					Char: unquoted[0],
+					Char: charByte,
 				},
 			}, nil
 		default:
@@ -514,7 +544,7 @@ func (b *builder) fromSubExpr(sub *cparser.SubExpr) (*Expr, error) {
 			return nil, err
 		}
 
-		e, err := b.toExpr(sub.Cast.Expr)
+		e, err := b.fromSubExpr(sub.Cast.SubExpr)
 		if err != nil {
 			return nil, err
 		}
@@ -816,10 +846,6 @@ func (b *builder) fromWhile(w *cparser.Statement_WhileOption) (*Loop, error) {
 		return nil, err
 	}
 
-	if expr.Type.Prim != PrimBool {
-		return nil, fmt.Errorf("while condition must be a boolean")
-	}
-
 	s, err := b.toStatement(w.Statement)
 	if err != nil {
 		return nil, err
@@ -942,13 +968,14 @@ func (b *builder) toInitialiser(typ Type, init *cparser.Initialiser) (*Initialis
 	}
 }
 
-func (b *builder) newVar(iden cparser.IDEN, typ Type) Var {
+func (b *builder) newVar(iden cparser.IDEN, typ Type, constant bool) Var {
 	b.nextVarID++
 
 	return Var{
-		ID:   b.nextVarID,
-		Name: VarName(iden),
-		Type: typ,
+		ID:    b.nextVarID,
+		Name:  VarName(iden),
+		Type:  typ,
+		Const: constant,
 	}
 }
 
@@ -959,32 +986,47 @@ func (b *builder) toSwitch(s *cparser.Statement_SwitchOption) (*Switch, error) {
 	}
 
 	var cases []*SwitchCase
+	var defaultS []*Statement
 
 	for _, sc := range s.SwitchCases {
-		scExpr, err := b.toExpr(sc.C.Expr)
-		if err != nil {
-			return nil, err
-		}
+		switch sc.Type {
+		case cparser.SwitchCasesTypeD:
+			for _, x := range sc.D.Statement {
+				s, err := b.toStatement(x)
+				if err != nil {
+					return nil, err
+				}
 
-		var scStatements []*Statement
-		for _, x := range sc.C.Statement {
-			scStatement, err := b.toStatement(x)
+				defaultS = append(defaultS, s)
+			}
+
+		case cparser.SwitchCasesTypeC:
+			scExpr, err := b.toExpr(sc.C.Expr)
 			if err != nil {
 				return nil, err
 			}
 
-			scStatements = append(scStatements, scStatement)
-		}
+			var scStatements []*Statement
+			for _, x := range sc.C.Statement {
+				scStatement, err := b.toStatement(x)
+				if err != nil {
+					return nil, err
+				}
 
-		cases = append(cases, &SwitchCase{
-			Expr: scExpr,
-			Body: scStatements,
-		})
+				scStatements = append(scStatements, scStatement)
+			}
+
+			cases = append(cases, &SwitchCase{
+				Expr: scExpr,
+				Body: scStatements,
+			})
+		}
 	}
 
 	return &Switch{
-		Check: check,
-		Cases: cases,
+		Check:   check,
+		Cases:   cases,
+		Default: defaultS,
 	}, nil
 }
 
@@ -1116,7 +1158,9 @@ func (b *builder) processDeclaration(d *cparser.Declaration) error {
 	case cparser.DeclarationTypeStructDef:
 		return b.toStructDef(d.StructDef)
 	case cparser.DeclarationTypeTypedef:
-		raw, err := b.varDefToRaw(d.Typedef.Type, d.Typedef.VariableDef)
+		variable := typedefVariableDef(d.Typedef.TypedefVariableDef)
+
+		raw, err := b.varDefToRaw(d.Typedef.Type, variable)
 		if err != nil {
 			return err
 		}
@@ -1126,7 +1170,7 @@ func (b *builder) processDeclaration(d *cparser.Declaration) error {
 			return err
 		}
 
-		name := varDefName(d.Typedef.VariableDef)
+		name := varDefName(variable)
 
 		b.scope().types[name] = typ
 		return nil
@@ -1154,13 +1198,26 @@ func (b *builder) toSizeOf(s *cparser.SizeofArgs) (*Expr, error) {
 				Int: int64(typ.Size()), // todo potential error
 			},
 		}, nil
+	case cparser.SizeofArgsTypeExpr:
+		e, err := b.toExpr(s.Expr.Expr)
+		if err != nil {
+			return nil, err
+		}
+
+		return &Expr{
+			Type: int64Type(), // TODO should be a size type?
+			Literal: &Literal{
+				Int: int64(e.Type.Size()), // todo potential error
+			},
+		}, nil
 	}
-	panic("impl")
+
+	panic("invalid")
 }
 
 func (b *builder) fromAssignOperatorExpr(leftExpr *Expr, rightExpr *Expr, operatorType cparser.OperatorType) (*Expr, error) {
 	if !leftExpr.Writeable() {
-		return nil, fmt.Errorf("cannot assign to expression %v", rightExpr)
+		return nil, fmt.Errorf("cannot assign to expression %v", leftExpr)
 	}
 
 	var err error
@@ -1227,7 +1284,13 @@ func checkTypesAndCast(l, r *Expr, operatorType cparser.OperatorType) (*Expr, *E
 	if l.Type.Kind != r.Type.Kind {
 		pointer := l.Type.Kind == KindPointer || r.Type.Kind == KindPointer
 		prim := l.Type.Kind == KindPrimitive || r.Type.Kind == KindPrimitive
+		array := l.Type.Kind == KindArray || r.Type.Kind == KindArray
+
 		if pointer && prim {
+			return l, r, nil
+		}
+
+		if pointer && array {
 			return l, r, nil
 		}
 

@@ -8,7 +8,7 @@ func Parse(reader tokens.Reader) (*Main, error) {
   p.tokens = append(p.tokens, token)
  }
  var trees []*Main
- for _, match := range p.parseMain(0) {
+ for _, match := range p.parseMain(0, nil) {
   if match.end != len(p.tokens) {
    p.expect(match.end, "end of input")
    continue
@@ -44,53 +44,100 @@ func Parse(reader tokens.Reader) (*Main, error) {
  return nil, fmt.Errorf("%s", message)
 }
 
-type parseMatch[T any] struct { value T; end int }
+// Bucket history is immutable: each capture extends only its own pathway.
+type bucketEntry struct {
+ bucket string
+ value string
+ previous *bucketEntry
+}
+
+type parseKey struct {
+ pos int
+ buckets *bucketEntry
+}
+
+type parseMatch[T any] struct {
+ value T
+ end int
+ buckets *bucketEntry
+}
 
 func (p *parseState) expect(pos int, name string) {
- if pos < p.farthest { return }
- if pos > p.farthest || p.expected == nil { p.farthest = pos; p.expected = map[string]bool{} }
+ if pos < p.farthest {return}
+
+ if pos > p.farthest || p.expected == nil {
+  p.farthest = pos
+  p.expected = map[string]bool{}
+ }
+
  p.expected[name] = true
 }
 
-func matchToken[T ~string](p *parseState, pos int, name tokens.Name) []parseMatch[T] {
- if pos == len(p.tokens) || p.tokens[pos].Name != name { p.expect(pos, string(name)); return nil }
- return []parseMatch[T]{{value:T(p.tokens[pos].Val), end:pos+1}}
+func matchToken[T ~string](p *parseState, pos int, buckets *bucketEntry, name tokens.Name, capture string) []parseMatch[T] {
+ if pos == len(p.tokens) || p.tokens[pos].Name != name {
+  p.expect(pos, string(name))
+  return nil
+ }
+
+ value := p.tokens[pos].Val
+ if capture != "" {
+  buckets = &bucketEntry{bucket:capture, value:value, previous:buckets}
+ }
+
+ return []parseMatch[T]{{value:T(value), end:pos+1, buckets:buckets}}
 }
 
-func extendMatches[S, T any](states []parseMatch[S], parse func(int) []parseMatch[T], assign func(*S, T)) []parseMatch[S] {
- var next []parseMatch[S]
- for _, state := range states {
-  for _, child := range parse(state.end) {
-   value := state.value
-   assign(&value, child.value)
-   next = append(next, parseMatch[S]{value:value, end:child.end})
+func matchBucket(p *parseState, pos int, buckets *bucketEntry, bucket string) []parseMatch[string] {
+ if pos < len(p.tokens) {
+  for entry := buckets; entry != nil; entry = entry.previous {
+   if entry.bucket == bucket && entry.value == p.tokens[pos].Val {
+    return []parseMatch[string]{{value:p.tokens[pos].Val, end:pos+1, buckets:buckets}}
+   }
   }
  }
+
+ p.expect(pos, "#"+bucket)
+ return nil
+}
+
+func extendMatches[S, T any](states []parseMatch[S], parse func(int, *bucketEntry) []parseMatch[T], assign func(*S, T)) []parseMatch[S] {
+ var next []parseMatch[S]
+ for _, state := range states {
+  for _, child := range parse(state.end, state.buckets) {
+   value := state.value
+   assign(&value, child.value)
+   next = append(next, parseMatch[S]{value:value, end:child.end, buckets:child.buckets})
+  }
+ }
+
  return next
 }
 
-func optionalMatch[T any](parse func(int) []parseMatch[T]) func(int) []parseMatch[T] {
- return func(pos int) []parseMatch[T] {
+func optionalMatch[T any](parse func(int, *bucketEntry) []parseMatch[T]) func(int, *bucketEntry) []parseMatch[T] {
+ return func(pos int, buckets *bucketEntry) []parseMatch[T] {
   var zero T
-  return append(parse(pos), parseMatch[T]{value:zero, end:pos})
+  return append(parse(pos, buckets), parseMatch[T]{value:zero, end:pos, buckets:buckets})
  }
 }
 
-func repeatedMatches[T any](parse func(int) []parseMatch[T], minimum int) func(int) []parseMatch[[]T] {
- return func(pos int) []parseMatch[[]T] {
-  states := []parseMatch[[]T]{{end:pos}}
+func repeatedMatches[T any](parse func(int, *bucketEntry) []parseMatch[T], minimum int) func(int, *bucketEntry) []parseMatch[[]T] {
+ return func(pos int, buckets *bucketEntry) []parseMatch[[]T] {
+  states := []parseMatch[[]T]{{end:pos, buckets:buckets}}
   var matches []parseMatch[[]T]
   for count:=0; len(states)>0; count++ {
-   if count >= minimum { matches = append(matches, states...) }
+   if count >= minimum {matches = append(matches, states...)}
+
    var next []parseMatch[[]T]
    for _, state := range states {
-    for _, child := range parse(state.end) {
+    for _, child := range parse(state.end, state.buckets) {
      values := append(append([]T(nil), state.value...), child.value)
-     next = append(next, parseMatch[[]T]{value:values, end:child.end})
+     next = append(next, parseMatch[[]T]{value:values, end:child.end, buckets:child.buckets})
     }
    }
+
    states = next
   }
+
   return matches
  }
 }

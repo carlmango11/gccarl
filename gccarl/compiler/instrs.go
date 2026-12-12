@@ -101,6 +101,32 @@ func (i *Instrs) addN(s semantic.Size, reg Register, n int) {
 	i.addInstr("add %s, %d", reg.Raw(s), n)
 }
 
+func (i *Instrs) movLocToOffset(size semantic.Size, loc Location, to Offset) {
+	switch loc.Type {
+	case LTRegister:
+		i.movFromReg(size, loc.Register, to)
+	case LTOffset:
+		i.movOffsetToOffset(size, loc.Offset, to)
+	case LTPointer:
+		i.mov
+	default:
+		panic("invalid")
+	}
+}
+
+func (i *Instrs) movOffsetToOffset(size semantic.Size, from, to Offset) {
+	remain := size
+
+	for remain > 0 {
+		m := min(size, remain)
+
+		i.addInstr("mov %s, %s", offsetOperand(m, to), offsetOperand(m, from))
+		remain -= m
+		from += Offset(m)
+		to += Offset(m)
+	}
+}
+
 func offsetOperand(s semantic.Size, o Offset) string {
 	return fmt.Sprintf("%s [rbp-%d]", typeInstrSize(s), o)
 }

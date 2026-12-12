@@ -168,3 +168,91 @@ func TestReaderInterface(t *testing.T) {
 }
 `)
 }
+
+func TestGeneratedBuckets(t *testing.T) {
+	runGeneratedTests(t, `main:
+  main:definition+ SEMI use+ other?
+definition:
+  name:IDEN:1
+use:
+  name:#1
+other:
+  pair:PLUS IDEN:2 #2
+`, `package example
+import ("testing"; "github.com/carlmango11/gccarl/gccarl/tokens")
+func TestBuckets(t *testing.T) {
+ tree,err:=Parse(tokens.NewReader(TokenDefinitions,"Foo Bar; Bar Foo Bar + Baz Baz"))
+ if err!=nil {t.Fatal(err)}
+ if tree.Main.Definition[0].Name.IDEN!="Foo" || tree.Main.Use[0].Name.Bucket1!="Bar" || tree.Main.Use[2].Name.Bucket1!="Bar" || tree.Main.Other.Pair.Bucket2!="Baz" {t.Fatalf("wrong AST: %#v",tree)}
+
+ for _,text:=range []string{"Foo; Bar", "Bar; Foo", "Foo; Foo + Bar Foo"} {
+  if tree,err:=Parse(tokens.NewReader(TokenDefinitions,text));err==nil || tree!=nil {t.Fatalf("accepted %q",text)}
+ }
+}
+`)
+}
+
+func TestGeneratedBucketAlternatives(t *testing.T) {
+	runGeneratedTests(t, `main:
+  empty-cache:IDEN use PLUS
+  populated-cache:capture use MINUS
+  no-capture:IDEN use
+  accepted:capture use
+capture:
+  name:IDEN:1
+use:
+  name:#1
+`, `package example
+import ("testing"; "github.com/carlmango11/gccarl/gccarl/tokens")
+func TestAlternatives(t *testing.T) {
+ tree,err:=Parse(tokens.NewReader(TokenDefinitions,"Foo Foo"))
+ if err!=nil {t.Fatal(err)}
+ if tree.Type!=MainTypeAccepted || tree.Accepted.Use.Name.Bucket1!="Foo" {t.Fatalf("wrong pathway: %#v",tree)}
+}
+`)
+}
+
+func TestGeneratedOptionalBucketIsolation(t *testing.T) {
+	runGeneratedTests(t, `main:
+  main:capture? IDEN #1
+capture:
+  name:IDEN:1
+`, `package example
+import ("testing"; "github.com/carlmango11/gccarl/gccarl/tokens")
+func TestOptionalIsolation(t *testing.T) {
+ if _,err:=Parse(tokens.NewReader(TokenDefinitions,"Foo Foo"));err==nil {t.Fatal("optional capture leaked into skipped path")}
+ if _,err:=Parse(tokens.NewReader(TokenDefinitions,"Foo Foo Foo"));err!=nil {t.Fatal(err)}
+}
+`)
+}
+
+func TestGeneratedBucketValuesAndRepetition(t *testing.T) {
+	runGeneratedTests(t, `main:
+  main:IDEN:0* SEMI #0*
+`, `package example
+import ("io"; "testing"; "github.com/carlmango11/gccarl/gccarl/tokens")
+type stream struct {tokens []*tokens.Token}
+func(s *stream) Next() (*tokens.Token,error) {
+ if len(s.tokens)==0 {return nil,io.EOF}
+
+ token:=s.tokens[0]
+ s.tokens=s.tokens[1:]
+ return token,nil
+}
+func TestValues(t *testing.T) {
+ tree,err:=Parse(&stream{tokens:[]*tokens.Token{{Name:"IDEN",Val:"same"},{Name:"SEMI",Val:";"},{Name:"NUM",Val:"same"}}})
+ if err!=nil || len(tree.Main.Bucket0)!=1 || tree.Main.Bucket0[0]!="same" {t.Fatalf("membership must compare values: %v %v",tree,err)}
+}
+`)
+	runGeneratedTests(t, `main:
+  main:IDEN:1* IDEN #1
+`, `package example
+import ("testing"; "github.com/carlmango11/gccarl/gccarl/tokens")
+func TestRepetitionIsolation(t *testing.T) {
+ if _,err:=Parse(tokens.NewReader(TokenDefinitions,"Foo Bar Bar"));err==nil {t.Fatal("longer repetition leaked Bar into shorter prefix")}
+
+ tree,err:=Parse(tokens.NewReader(TokenDefinitions,"Foo Bar Foo"))
+ if err!=nil || len(tree.Main.IDEN0)!=1 || tree.Main.IDEN1!="Bar" || tree.Main.Bucket1!="Foo" {t.Fatalf("repetition backtracking: %v %v",tree,err)}
+}
+`)
+}

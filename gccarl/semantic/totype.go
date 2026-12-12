@@ -105,6 +105,12 @@ func (b *builder) toType(raw *RawType, isParam bool) (Type, error) {
 }
 
 func (b *builder) toVarType(typ *cparser.Type, arrs []int, isParam bool) (Type, error) {
+	if typ.Type == cparser.TypeTypeVoid {
+		return Type{
+			Kind: KindVoid,
+		}, nil
+	}
+
 	if len(arrs) > 0 {
 		if isParam {
 			// arrays decay to pointers in params
@@ -137,9 +143,9 @@ func (b *builder) toVarType(typ *cparser.Type, arrs []int, isParam bool) (Type, 
 
 		return st, nil
 	case cparser.TypeTypeCustom:
-		t, ok := b.customType(typ.Custom.IDEN)
+		t, ok := b.customType(cparser.IDEN(typ.Custom.Bucket1))
 		if !ok {
-			panicf("%v is not defined", typ.Custom.IDEN)
+			panicf("%v is not defined", typ.Custom.Bucket1)
 		}
 
 		return t, nil
@@ -171,4 +177,28 @@ func (b *builder) customType(n cparser.IDEN) (Type, bool) {
 	}
 
 	return Type{}, false
+}
+
+// Typedef declarators use a separate grammar rule to capture names in bucket 1.
+func typedefVariableDef(v *cparser.TypedefVariableDef) *cparser.VariableDef {
+	switch v.Type {
+	case cparser.TypedefVariableDefTypePointer:
+		return &cparser.VariableDef{
+			Type: cparser.VariableDefTypePointer,
+			Pointer: &cparser.VariableDef_PointerOption{
+				ASTERISKS:   v.Pointer.ASTERISKS,
+				VariableDef: typedefVariableDef(v.Pointer.TypedefVariableDef),
+			},
+		}
+	case cparser.TypedefVariableDefTypeVariable:
+		return &cparser.VariableDef{
+			Type: cparser.VariableDefTypeVariable,
+			Variable: &cparser.VariableDef_VariableOption{
+				IDEN:          v.Variable.IDEN,
+				ArrayIndexDef: v.Variable.ArrayIndexDef,
+			},
+		}
+	default:
+		panic("unknown typedef declarator")
+	}
 }

@@ -253,10 +253,10 @@ type Declaration_StructDefOption struct {
 }
 
 type Declaration_TypedefOption struct {
-	TYPEDEF     TYPEDEF
-	Type        *Type        `json:",omitempty"`
-	VariableDef *VariableDef `json:",omitempty"`
-	SEMI        SEMI
+	TYPEDEF            TYPEDEF
+	Type               *Type               `json:",omitempty"`
+	TypedefVariableDef *TypedefVariableDef `json:",omitempty"`
+	SEMI               SEMI
 }
 
 type ElseType string
@@ -502,15 +502,21 @@ type ParamsDefType string
 
 const (
 	ParamsDefTypeParams ParamsDefType = "params"
+	ParamsDefTypeVoid   ParamsDefType = "void"
 )
 
 type ParamsDef struct {
 	Type   ParamsDefType
 	Params *ParamsDef_ParamsOption `json:",omitempty"`
+	Void   *ParamsDef_VoidOption   `json:",omitempty"`
 }
 type ParamsDef_ParamsOption struct {
 	ParamDef      *ParamDef        `json:",omitempty"`
 	CommaParamDef []*CommaParamDef `json:",omitempty"`
+}
+
+type ParamsDef_VoidOption struct {
+	VOID VOID
 }
 
 type SizeofArgsType string
@@ -540,6 +546,7 @@ const (
 	StatementTypeExpr      StatementType = "expr"
 	StatementTypeReturn    StatementType = "return"
 	StatementTypeBreak     StatementType = "break"
+	StatementTypeContinue  StatementType = "continue"
 	StatementTypeIf        StatementType = "if"
 	StatementTypeWhile     StatementType = "while"
 	StatementTypeFor       StatementType = "for"
@@ -553,6 +560,7 @@ type Statement struct {
 	Expr      *Statement_ExprOption      `json:",omitempty"`
 	Return    *Statement_ReturnOption    `json:",omitempty"`
 	Break     *Statement_BreakOption     `json:",omitempty"`
+	Continue  *Statement_ContinueOption  `json:",omitempty"`
 	If        *Statement_IfOption        `json:",omitempty"`
 	While     *Statement_WhileOption     `json:",omitempty"`
 	For       *Statement_ForOption       `json:",omitempty"`
@@ -577,6 +585,12 @@ type Statement_ReturnOption struct {
 
 type Statement_BreakOption struct {
 	BREAK BREAK
+	SEMI  SEMI
+}
+
+type Statement_ContinueOption struct {
+	CONTINUE CONTINUE
+	SEMI     SEMI
 }
 
 type Statement_IfOption struct {
@@ -690,12 +704,12 @@ type SubExpr_ParensOption struct {
 
 type SubExpr_DerefOption struct {
 	ASTERISKS ASTERISKS
-	Expr      *Expr `json:",omitempty"`
+	SubExpr   *SubExpr `json:",omitempty"`
 }
 
 type SubExpr_AddressOfOption struct {
 	AMPERSAND AMPERSAND
-	Expr      *Expr `json:",omitempty"`
+	SubExpr   *SubExpr `json:",omitempty"`
 }
 
 type SubExpr_FuncCallOption struct {
@@ -709,7 +723,7 @@ type SubExpr_CastOption struct {
 	LPAREN            LPAREN
 	ParameterisedType *ParameterisedType `json:",omitempty"`
 	RPAREN            RPAREN
-	Expr              *Expr `json:",omitempty"`
+	SubExpr           *SubExpr `json:",omitempty"`
 }
 
 type SubVariableAccessType string
@@ -731,15 +745,23 @@ type SwitchCasesType string
 
 const (
 	SwitchCasesTypeC SwitchCasesType = "c"
+	SwitchCasesTypeD SwitchCasesType = "d"
 )
 
 type SwitchCases struct {
 	Type SwitchCasesType
 	C    *SwitchCases_COption `json:",omitempty"`
+	D    *SwitchCases_DOption `json:",omitempty"`
 }
 type SwitchCases_COption struct {
 	CASE      CASE
 	Expr      *Expr `json:",omitempty"`
+	COLON     COLON
+	Statement []*Statement `json:",omitempty"`
+}
+
+type SwitchCases_DOption struct {
+	DEFAULT   DEFAULT
 	COLON     COLON
 	Statement []*Statement `json:",omitempty"`
 }
@@ -751,10 +773,10 @@ const (
 	TypeTypeUnsignedInt TypeType = "unsigned-int"
 	TypeTypeChar        TypeType = "char"
 	TypeTypeVoid        TypeType = "void"
-	TypeTypeCustom      TypeType = "custom"
 	TypeTypeStruct      TypeType = "struct"
 	TypeTypeConst       TypeType = "const"
 	TypeTypeLong        TypeType = "long"
+	TypeTypeCustom      TypeType = "custom"
 )
 
 type Type struct {
@@ -763,10 +785,10 @@ type Type struct {
 	UnsignedInt *Type_UnsignedIntOption `json:",omitempty"`
 	Char        *Type_CharOption        `json:",omitempty"`
 	Void        *Type_VoidOption        `json:",omitempty"`
-	Custom      *Type_CustomOption      `json:",omitempty"`
 	Struct      *Type_StructOption      `json:",omitempty"`
 	Const       *Type_ConstOption       `json:",omitempty"`
 	Long        *Type_LongOption        `json:",omitempty"`
+	Custom      *Type_CustomOption      `json:",omitempty"`
 }
 type Type_IntOption struct {
 	INT_TYPE INT_TYPE
@@ -785,10 +807,6 @@ type Type_VoidOption struct {
 	VOID VOID
 }
 
-type Type_CustomOption struct {
-	IDEN IDEN
-}
-
 type Type_StructOption struct {
 	STRUCT STRUCT
 	IDEN   IDEN
@@ -802,6 +820,10 @@ type Type_ConstOption struct {
 type Type_LongOption struct {
 	LONG     LONG
 	INT_TYPE INT_TYPE
+}
+
+type Type_CustomOption struct {
+	Bucket1 string
 }
 
 type TypeArgsType string
@@ -822,6 +844,28 @@ type TypeArgs_PointerOption struct {
 }
 
 type TypeArgs_ArrayOption struct {
+	ArrayIndexDef []*ArrayIndexDef `json:",omitempty"`
+}
+
+type TypedefVariableDefType string
+
+const (
+	TypedefVariableDefTypePointer  TypedefVariableDefType = "pointer"
+	TypedefVariableDefTypeVariable TypedefVariableDefType = "variable"
+)
+
+type TypedefVariableDef struct {
+	Type     TypedefVariableDefType
+	Pointer  *TypedefVariableDef_PointerOption  `json:",omitempty"`
+	Variable *TypedefVariableDef_VariableOption `json:",omitempty"`
+}
+type TypedefVariableDef_PointerOption struct {
+	ASTERISKS          ASTERISKS
+	TypedefVariableDef *TypedefVariableDef `json:",omitempty"`
+}
+
+type TypedefVariableDef_VariableOption struct {
+	IDEN          IDEN
 	ArrayIndexDef []*ArrayIndexDef `json:",omitempty"`
 }
 
@@ -924,6 +968,8 @@ type CHAR_TYPE string
 type COLON string
 type COMMA string
 type CONST string
+type CONTINUE string
+type DEFAULT string
 type EEQUALS string
 type ELSE string
 type EQUALS string

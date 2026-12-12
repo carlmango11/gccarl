@@ -9,7 +9,11 @@ dec-def:
 declaration:
     var-dec:var-dec SEMI
     struct-def:STRUCT IDEN LBRACE var-dec-colon* RBRACE
-    typedef:TYPEDEF type variable-def SEMI
+    typedef:TYPEDEF type typedef-variable-def SEMI
+
+typedef-variable-def:
+    pointer:ASTERISKS typedef-variable-def
+    variable:IDEN:1 array-index-def*
 
 var-dec:
     var-dec:type variable-def
@@ -29,6 +33,7 @@ else:
 
 params-def:
     params:param-def comma-param-def*
+    void:VOID
 
 comma-param-def:
     param:COMMA param-def
@@ -75,10 +80,10 @@ sub-expr:
     variable:sub-variable-access inner-sub-variable-access*
     sizeof:SIZEOF LPAREN sizeof-args RPAREN
     parens:LPAREN expr RPAREN
-    deref:ASTERISKS expr
-    address-of:AMPERSAND expr
+    deref:ASTERISKS sub-expr
+    address-of:AMPERSAND sub-expr
     func-call:IDEN LPAREN params? RPAREN
-    cast:LPAREN parameterised-type RPAREN expr
+    cast:LPAREN parameterised-type RPAREN sub-expr
 
 sizeof-args:
     pt:parameterised-type
@@ -114,7 +119,8 @@ statement:
     dec-assign:dec-assign SEMI
     expr:expr SEMI
     return:RETURN expr? SEMI
-    break:BREAK
+    break:BREAK SEMI
+    continue:CONTINUE SEMI
     if:IF LPAREN expr RPAREN statement else?
     while:WHILE LPAREN expr RPAREN statement
     for:FOR LPAREN expr? SEMI expr? SEMI expr? RPAREN statement
@@ -123,6 +129,7 @@ statement:
 
 switch-cases:
     c:CASE expr COLON statement*
+    d:DEFAULT COLON statement*
 
 dec-assign:
     standard:type variable-def EQUALS initialiser
@@ -155,7 +162,7 @@ type:
     unsigned-int:UNSIGNED INT_TYPE
     char:CHAR_TYPE
     void:VOID
-    custom:IDEN
     struct:STRUCT IDEN?
     const:CONST type
     long:LONG INT_TYPE
+    custom:#1

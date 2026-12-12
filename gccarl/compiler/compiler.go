@@ -13,6 +13,7 @@ const (
 	LTOffset
 	LTRegister
 	LTLabel
+	LTPointer
 )
 
 type Location struct {
@@ -20,6 +21,7 @@ type Location struct {
 	Offset   Offset
 	Register Register
 	Label    DataLabel
+	Pointer  *Location
 }
 
 type Instr string
@@ -175,7 +177,7 @@ func (c *Compiler) compileDecInit(instrs *Instrs, a *semantic.InitVar) error {
 	case a.Initialiser.List != nil:
 		return c.compileInitialiser(instrs, a.Var.Type, offset, a.Initialiser)
 	default:
-		reg, err := c.compileExprToReg(instrs, a.Initialiser.Expr)
+		reg, err := c.compileExprCopyToOffset(instrs, a.Initialiser.Expr)
 		if err != nil {
 			return err
 		}
@@ -260,44 +262,35 @@ func fieldNameIndex(typ semantic.Type, names []semantic.FieldName) int {
 func (c *Compiler) compileAssign(instrs *Instrs, to, e *semantic.Expr) (Location, error) {
 	instrs.addComment("START assign: %v = %v", to, e)
 
-	if to.Deref != nil {
-		panic("handle deref")
-	}
-
 	toLoc, err := c.compileExpr(instrs, to)
 	if err != nil {
 		return Location{}, err
 	}
 
+	//if to.Deref != nil {
+	//	// I should have a pointer here
+	//	instrs.movFromAddressToReg()
+	//}
+
 	if toLoc.Type != LTOffset {
 		panicf("cannot write to %v", toLoc.Type)
 	}
 
-	reg, err := c.compileExprToReg(instrs, e)
+	err := c.compileExprCopyToOffset(instrs, toLoc.Offset, e)
 	if err != nil {
 		return Location{}, err
 	}
 
-	instrs.movFromReg(e.Type.Size(), reg, toLoc.Offset)
-
 	return toLoc, nil
 }
 
-func (c *Compiler) compileExprToReg(instrs *Instrs, e *semantic.Expr) (Register, error) {
+func (c *Compiler) compileExprCopyToOffset(instrs *Instrs, to Offset, e *semantic.Expr) error {
 	loc, err := c.compileExpr(instrs, e)
 	if err != nil {
-		return RegUnset, err
+		return err
 	}
 
-	switch loc.Type {
-	case LTRegister:
-		return loc.Register, nil
-	case LTOffset:
-		instrs.movLocToReg(e.Type.Size(), loc, RegA)
-		return RegA, nil
-	default:
-		panic("invalid")
-	}
+	instrs.movLocToOffset(e.Type.Size(), loc, to)
 }
 
 func (c *Compiler) compileExpr(instrs *Instrs, e *semantic.Expr) (Location, error) {
@@ -401,12 +394,17 @@ func (c *Compiler) compileFieldExpr(instrs *Instrs, f *semantic.FieldExpr) (Loca
 		return Location{}, err
 	}
 
+	if loc.Type != LTOffset {
+		return Location{}, fmt.Errorf("cannot look up field name in register: %s", f.Expr)
+	}
+
 	offset := fieldNameOffset(f.Expr.Type, f.Field)
 
 	switch loc.Type {
 	case LTOffset:
 		loc.Offset -= offset
 	case LTRegister:
+		panic("invalid")
 		instrs.addN(8, loc.Register, int(offset))
 	default:
 		panic("invalid location")
@@ -709,21 +707,34 @@ func (c *Compiler) compileAddressOf(instrs *Instrs, e *semantic.Expr) (Location,
 }
 
 func (c *Compiler) compileDeref(instrs *Instrs, e *semantic.Expr) (Location, error) {
+	if e.Type.Kind != semantic.KindPointer {
+		return Location{}, fmt.Errorf("dereference of %s is not a pointer", e.Type)
+	}
+
 	loc, err := c.compileExpr(instrs, e)
 	if err != nil {
 		return Location{}, err
 	}
 
-	// loc contains the address of the thing to be deref'd
-	instrs.movLocToReg(e.Type.Size(), loc, RegA)
-
-	// I know it's a pointer so we use full register
-	instrs.movFromAddressToReg(RawRAX, RawRAX)
-
 	return Location{
-		Type:     LTRegister,
-		Register: RegA,
+		Type:    LTPointer,
+		Pointer: &loc,
 	}, nil
+
+	//if loc.Type != LTOffset {
+	//	return Location{}, fmt.Errorf("deref of %s is not offset", loc.Type)
+	//}
+
+	// loc contains the address of the thing to be deref'd
+	//instrs.movLocToReg(e.Type.Size(), loc, RegA)
+	//
+	//// I know it's a pointer so we use full register
+	//instrs.movFromAddressToReg(RawRAX, RawRAX)
+	//
+	//return Location{
+	//	Type:     LTRegister,
+	//	Register: RegA,
+	//}, nil
 }
 
 func (c *Compiler) movExprToOffset(instrs *Instrs, typ semantic.Type, loc Location, to Offset) error {

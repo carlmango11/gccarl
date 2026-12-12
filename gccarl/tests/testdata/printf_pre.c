@@ -1,4 +1,12 @@
+#define va_start(ap, last) ((ap) = (((char *)&(last)) + sizeof(last)))
+#define va_end(ap) ((void)0)
+
 typedef char * va_list;
+
+int write(int fd, char msg[], int len) {
+    do_syscall(1, 1, msg, len);
+}
+
 void put_char(char c) {
   write(1, & c, 1);
 }
@@ -37,19 +45,19 @@ void my_printf(const char * format, ...) {
     switch ( * format) {
     case 'd':
     case 'i':
-      put_int(( * (int * )((args + = sizeof(int)) - sizeof(int))));
+      put_int(( * (int * )((args += sizeof(int)) - sizeof(int))));
       break;
     case 'u':
-      put_unsigned(( * (unsigned int * )((args + = sizeof(unsigned int)) - sizeof(unsigned int))), 10);
+      put_unsigned(( * (unsigned int * )((args += sizeof(unsigned int)) - sizeof(unsigned int))), 10);
       break;
     case 'x':
-      put_unsigned(( * (unsigned int * )((args + = sizeof(unsigned int)) - sizeof(unsigned int))), 16);
+      put_unsigned(( * (unsigned int * )((args += sizeof(unsigned int)) - sizeof(unsigned int))), 16);
       break;
     case 'c':
-      put_char((char)( * (int * )((args + = sizeof(int)) - sizeof(int))));
+      put_char((char)( * (int * )((args += sizeof(int)) - sizeof(int))));
       break;
     case 's':
-      put_string(( * (const char * * )((args + = sizeof(const char * )) - sizeof(const char * ))));
+      put_string(( * (const char * * )((args += sizeof(const char * )) - sizeof(const char * ))));
       break;
     case '%':
       put_char('%');
