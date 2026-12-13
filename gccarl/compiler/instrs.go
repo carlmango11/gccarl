@@ -39,7 +39,7 @@ func (i *Instrs) movOffsetToReg(s semantic.Size, from Offset, to Register) {
 	i.addInstr("mov %s, %s", to.Raw(s), offsetOperand(s, from))
 }
 
-func (i *Instrs) movLocToReg(s semantic.Size, from Location, to Register) {
+func (i *Instrs) movLocToReg(s semantic.Size, from *Location, to Register) {
 	i.addInstr("mov %s, %s", to.Raw(s), locOperand(s, from))
 }
 
@@ -47,15 +47,15 @@ func (i *Instrs) movFromRegToOffset(s semantic.Size, from Register, to Offset) {
 	i.addInstr("mov %s, %s", offsetOperand(s, to), from.Raw(s))
 }
 
-func (i *Instrs) movFromReg(s semantic.Size, from Register, to Location) {
+func (i *Instrs) movFromReg(s semantic.Size, from Register, to *Location) {
 	i.addInstr("mov %s, %s", locOperand(s, to), from.Raw(s))
 }
 
-func (i *Instrs) movLiteral(s semantic.Size, lit int64, to Location) {
+func (i *Instrs) movLiteral(s semantic.Size, lit int64, to *Location) {
 	i.addInstr("mov %s, %d", locOperand(s, to), lit)
 }
 
-func (i *Instrs) cmp(s semantic.Size, reg Register, l2 Location) {
+func (i *Instrs) cmp(s semantic.Size, reg Register, l2 *Location) {
 	i.addInstr("cmp %s, %s", reg.Raw(s), locOperand(s, l2))
 }
 
@@ -63,15 +63,15 @@ func (i *Instrs) addComment(format string, args ...any) {
 	i.addInstr("; "+format, args...)
 }
 
-func (i *Instrs) sub(s semantic.Size, reg Register, l2 Location) {
+func (i *Instrs) sub(s semantic.Size, reg Register, l2 *Location) {
 	i.addInstr("sub %s, %s", reg.Raw(s), locOperand(s, l2))
 }
 
-func (i *Instrs) multiplySigned(s semantic.Size, reg Register, l2 Location) {
+func (i *Instrs) multiplySigned(s semantic.Size, reg Register, l2 *Location) {
 	i.addInstr("imul %s, %s", reg.Raw(s), locOperand(s, l2))
 }
 
-func (i *Instrs) multiplyConstUnsigned(c int64, l2 Location) {
+func (i *Instrs) multiplyConstUnsigned(c int64, l2 *Location) {
 	if l2.Register == RegA {
 		panic("accumulator in use")
 	}
@@ -81,7 +81,7 @@ func (i *Instrs) multiplyConstUnsigned(c int64, l2 Location) {
 }
 
 // res = RAX; remainder: RDX
-func (i *Instrs) divideSigned(s semantic.Size, numerator Location, denom Location) {
+func (i *Instrs) divideSigned(s semantic.Size, numerator *Location, denom *Location) {
 	i.movLocToReg(s, denom, RegB) // save this
 
 	i.movLocToReg(s, numerator, RegA)
@@ -99,7 +99,7 @@ func (i *Instrs) divideSigned(s semantic.Size, numerator Location, denom Locatio
 	i.addInstr("idiv %s", RegDI.Raw(s))
 }
 
-func (i *Instrs) add(s semantic.Size, reg Register, l2 Location) {
+func (i *Instrs) add(s semantic.Size, reg Register, l2 *Location) {
 	i.addInstr("add %s, %s", reg.Raw(s), locOperand(s, l2))
 }
 
@@ -107,11 +107,11 @@ func (i *Instrs) addN(s semantic.Size, reg Register, n int) {
 	i.addInstr("add %s, %d", reg.Raw(s), n)
 }
 
-func (i *Instrs) movLocToLoc(size semantic.Size, copyReg Register, from, to Location) {
+func (i *Instrs) movLocToLoc(size semantic.Size, copyReg Register, from, to *Location) {
 	remain := size
 
 	for remain > 0 {
-		m := min(size, remain)
+		m := min(8, remain) // either whatever's left or the full 64 bits
 
 		i.movLocToReg(m, from, copyReg)
 		i.movFromReg(m, copyReg, to)
@@ -123,10 +123,10 @@ func (i *Instrs) movLocToLoc(size semantic.Size, copyReg Register, from, to Loca
 	}
 }
 
-func (i *Instrs) advanceLocation(size semantic.Size, l Location, advanceBy semantic.Size) Location {
+func (i *Instrs) advanceLocation(size semantic.Size, l *Location, advanceBy semantic.Size) *Location {
 	switch l.Type {
 	case LTRegisterAddr:
-		i.addN(size, l.Register, int(advanceBy))
+		i.addN(semantic.Size64, l.Register, int(advanceBy))
 	case LTOffset:
 		l.Offset += Offset(size)
 	default:
@@ -149,7 +149,7 @@ func offsetOperand(s semantic.Size, o Offset) string {
 }
 
 func addrOperand(s semantic.Size, r Register) string {
-	return fmt.Sprintf("%s [%s]", typeInstrSize(s), string(r.Raw(s)))
+	return fmt.Sprintf("%s [%s]", typeInstrSize(s), string(r.Raw(semantic.Size64)))
 }
 
 func labelOperand(l DataLabel) string {
@@ -160,7 +160,7 @@ func regOperand(s semantic.Size, r Register) string {
 	return string(r.Raw(s))
 }
 
-func locOperand(s semantic.Size, l Location) string {
+func locOperand(s semantic.Size, l *Location) string {
 	switch l.Type {
 	case LTRegisterValue:
 		if l.Register == RegUnset {

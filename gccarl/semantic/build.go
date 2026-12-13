@@ -943,10 +943,13 @@ func (b *builder) toInitialiser(typ Type, init *cparser.Initialiser) (*Initialis
 			return nil, err
 		}
 
-		// TODO cast?
+		castExpr, err := checkAssignTypesAndCast(typ, expr)
+		if err != nil {
+			return nil, err
+		}
 
 		return &Initialiser{
-			Expr: expr,
+			Expr: castExpr,
 		}, nil
 
 	case cparser.InitialiserTypeList:
@@ -1096,7 +1099,7 @@ func (b *builder) fromOperatorExp(compExpr *cparser.CompExpr_CompExprOption) (*E
 		return b.fromAssignOperatorExpr(leftExpr, rightExpr, compExpr.Operator.Type)
 	}
 
-	leftExpr, rightExpr, err = checkTypesAndCast(leftExpr, rightExpr, compExpr.Operator.Type)
+	leftExpr, rightExpr, err = checkBinaryTypesAndCast(leftExpr, rightExpr)
 	if err != nil {
 		return nil, err
 	}
@@ -1106,9 +1109,9 @@ func (b *builder) fromOperatorExp(compExpr *cparser.CompExpr_CompExprOption) (*E
 		return &Expr{
 			Type: boolType(),
 			Compare: &CompareOpExpr{
-				Left:  rightExpr,
+				Left:  leftExpr,
 				Op:    op,
-				Right: leftExpr,
+				Right: rightExpr,
 			},
 		}, nil
 	}
@@ -1218,8 +1221,7 @@ func (b *builder) fromAssignOperatorExpr(leftExpr *Expr, rightExpr *Expr, operat
 		return nil, fmt.Errorf("cannot assign to expression %v", leftExpr)
 	}
 
-	var err error
-	leftExpr, rightExpr, err = checkTypesAndCast(leftExpr, rightExpr, operatorType)
+	castExpr, err := checkAssignTypesAndCast(leftExpr.Type, rightExpr)
 	if err != nil {
 		return nil, err
 	}
@@ -1229,7 +1231,7 @@ func (b *builder) fromAssignOperatorExpr(leftExpr *Expr, rightExpr *Expr, operat
 			Type: leftExpr.Type,
 			Assign: &Assign{
 				To:   leftExpr,
-				Expr: rightExpr,
+				Expr: castExpr,
 			},
 		}, nil
 	}
@@ -1244,7 +1246,7 @@ func (b *builder) fromAssignOperatorExpr(leftExpr *Expr, rightExpr *Expr, operat
 					Numeric: &NumericOpExpr{
 						Left:  leftExpr,
 						Op:    NumOpAdd,
-						Right: rightExpr,
+						Right: castExpr,
 					},
 				},
 			},
@@ -1274,7 +1276,7 @@ func newScope() *Scope {
 	}
 }
 
-func checkTypesAndCast(l, r *Expr, operatorType cparser.OperatorType) (*Expr, *Expr, error) {
+func checkBinaryTypesAndCast(l, r *Expr) (*Expr, *Expr, error) {
 	if l.Type.Equals(r.Type) {
 		return l, r, nil
 	}
@@ -1295,14 +1297,6 @@ func checkTypesAndCast(l, r *Expr, operatorType cparser.OperatorType) (*Expr, *E
 		return nil, nil, fmt.Errorf("cannot compare %s with %s", l.Type, r.Type)
 	}
 
-	if assignOperations[operatorType] {
-		if l.Type.Kind == KindPrimitive {
-			return l, castExpr(r, l.Type), nil
-		}
-
-		return nil, nil, fmt.Errorf("incompatible assign types: %v -- %v", l.Type, r.Type)
-	}
-
 	if l.Type.Kind == KindPrimitive {
 		if l.Type.Prim.Higher(r.Type.Prim) {
 			return l, castExpr(r, l.Type), nil
@@ -1312,6 +1306,58 @@ func checkTypesAndCast(l, r *Expr, operatorType cparser.OperatorType) (*Expr, *E
 	}
 
 	return nil, nil, fmt.Errorf("incompatible types: %v -- %v", l.Type, r.Type)
+}
+
+func checkAssignTypesAndCast(l Type, r *Expr) (*Expr, error) {
+	if l.Equals(r.Type) {
+		return r, nil
+	}
+
+	if l.Kind != r.Type.Kind {
+		pointer := l.Kind == KindPointer || r.Type.Kind == KindPointer
+		prim := l.Kind == KindPrimitive || r.Type.Kind == KindPrimitive
+		array := l.Kind == KindArray || r.Type.Kind == KindArray
+
+		if pointer && prim {
+			return r, nil
+		}
+
+		if pointer && array {
+			return r, nil
+		}
+
+		return nil, fmt.Errorf("cannot compare %s with %s", l, r.Type)
+	}
+
+	if l.Kind == KindPrimitive {
+		if r.Literal != nil {
+			// I can just change the type here instead of an actual cast step
+		}
+		return castExpr(r, l), nil
+	}
+
+	return nil, fmt.Errorf("incompatible assign types: %v -- %v", l, r.Type)
+}
+
+// todo delete?
+func checkTypes(l, r Type) error {
+	if l.Kind != r.Kind {
+		pointer := l.Kind == KindPointer || r.Kind == KindPointer
+		prim := l.Kind == KindPrimitive || r.Kind == KindPrimitive
+		array := l.Kind == KindArray || r.Kind == KindArray
+
+		if pointer && prim {
+			return nil
+		}
+
+		if pointer && array {
+			return nil
+		}
+
+		return fmt.Errorf("cannot compare %s with %s", l, r)
+	}
+
+	return nil
 }
 
 func castExpr(e *Expr, t Type) *Expr {

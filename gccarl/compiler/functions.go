@@ -43,17 +43,18 @@ func (c *Compiler) handleParamsDef(instrs *Instrs, ps []semantic.Var) {
 		instrs.addComment("receive %s", p.Name)
 
 		offset := c.varOffset(p)
-		instrs.movFromRegToOffset(p.Type.Size(), paramReg[i], offset)
+		instrs.movFromRegToOffset(p.Type.Size(), paramReg[i], offset) // todo no need
+		c.registers.free(paramReg[i])
 	}
 }
 
-func (c *Compiler) compileFunctionCall(instrs *Instrs, fc *semantic.FuncCall) (Location, error) {
-	paramLocs := make([]Location, len(fc.Args))
+func (c *Compiler) compileFunctionCall(instrs *Instrs, fc *semantic.FuncCall) (*Location, error) {
+	paramLocs := make([]*Location, len(fc.Args))
 
 	for i, expr := range fc.Args {
 		loc, err := c.compileExpr(instrs, expr)
 		if err != nil {
-			return Location{}, err
+			return nil, err
 		}
 
 		paramLocs[i] = loc
@@ -68,6 +69,8 @@ func (c *Compiler) compileFunctionCall(instrs *Instrs, fc *semantic.FuncCall) (L
 		}
 
 		size := fc.Args[i].Type.Size()
+
+		c.registers.reserve(instrs, paramReg[i])
 		instrs.movLocToReg(size, paramLocs[i], paramReg[i])
 	}
 
@@ -75,21 +78,21 @@ func (c *Compiler) compileFunctionCall(instrs *Instrs, fc *semantic.FuncCall) (L
 
 	retType := c.funcs[fc.Func].ReturnType
 	if retType.Kind == semantic.KindVoid {
-		return Location{}, nil
+		return nil, nil
 	}
 
 	return regLocation(RegA), nil
 }
 
-func regLocation(reg Register) Location {
-	return Location{
+func regLocation(reg Register) *Location {
+	return &Location{
 		Type:     LTRegisterValue,
 		Register: reg,
 	}
 }
 
-func literalLoc(literal int64) Location {
-	return Location{
+func literalLoc(literal int64) *Location {
+	return &Location{
 		Type:    LTLiteral,
 		Literal: literal,
 	}

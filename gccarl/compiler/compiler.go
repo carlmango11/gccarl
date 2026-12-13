@@ -7,35 +7,6 @@ import (
 	"github.com/carlmango11/gccarl/gccarl/semantic"
 )
 
-type LocationType int
-
-const (
-	LTUnset LocationType = iota
-	LTOffset
-	LTRegisterValue
-	LTLabel
-	LTRegisterAddr
-	LTLiteral
-)
-
-type Location struct {
-	Type     LocationType
-	Offset   Offset
-	Register Register
-	Label    DataLabel
-	Literal  int64
-}
-
-// tells us whether this references a location in memory
-func (l Location) IsMemory() bool {
-	switch l.Type {
-	case LTLabel, LTRegisterValue:
-		return false
-	default:
-		return true
-	}
-}
-
 type Instr struct {
 	instr  string
 	indent int
@@ -161,7 +132,7 @@ func (c *Compiler) compileStatement(instrs *Instrs, s *semantic.Statement) error
 		return nil
 	}
 
-	var loc Location
+	var loc *Location
 	var err error
 
 	defer c.freeLocation(loc)
@@ -176,9 +147,9 @@ func (c *Compiler) compileStatement(instrs *Instrs, s *semantic.Statement) error
 			return err
 		}
 
-		c.registers.reserve(RegA) // kinda pointeless as I'll free it immediately?
-
+		c.registers.reserve(instrs, RegA)
 		instrs.movLocToReg(s.Return.Type.Size(), loc, RegA)
+		c.registers.unreserve(RegA)
 
 		return nil
 	case s.DeclareInit != nil:
@@ -209,9 +180,6 @@ func (c *Compiler) compileStatement(instrs *Instrs, s *semantic.Statement) error
 }
 
 func (c *Compiler) compileDecInit(instrs *Instrs, a *semantic.InitVar) error {
-	instrs.addComment("START declare and assign %v", a.Var.Name)
-	defer instrs.addComment("END declare and assign %v", a.Var.Name)
-
 	toOffset := c.varOffset(a.Var)
 	toLoc := offsetLoc(toOffset)
 
@@ -228,12 +196,7 @@ func (c *Compiler) compileDecInit(instrs *Instrs, a *semantic.InitVar) error {
 func (c *Compiler) compileInitialiser(instrs *Instrs, typ semantic.Type, to Offset, init *semantic.Initialiser) error {
 	switch {
 	case init.Expr != nil:
-		loc, err := c.compileExpr(instrs, init.Expr)
-		if err != nil {
-			return err
-		}
-
-		return c.movExprToOffset(instrs, typ, loc, to)
+		return c.compileExprCopyToLoc(instrs, offsetLoc(to), init.Expr)
 
 	case init.List != nil:
 		var i int
@@ -296,12 +259,12 @@ func fieldNameIndex(typ semantic.Type, names []semantic.FieldName) int {
 	return 0
 }
 
-func (c *Compiler) compileAssign(instrs *Instrs, to, e *semantic.Expr) (Location, error) {
+func (c *Compiler) compileAssign(instrs *Instrs, to, e *semantic.Expr) (*Location, error) {
 	instrs.addComment("START assign: %v = %v", to, e)
 
 	toLoc, err := c.compileExpr(instrs, to)
 	if err != nil {
-		return Location{}, err
+		return nil, err
 	}
 
 	defer c.freeLocation(toLoc)
@@ -312,13 +275,13 @@ func (c *Compiler) compileAssign(instrs *Instrs, to, e *semantic.Expr) (Location
 
 	err = c.compileExprCopyToLoc(instrs, toLoc, e)
 	if err != nil {
-		return Location{}, err
+		return nil, err
 	}
 
 	return toLoc, nil
 }
 
-func (c *Compiler) compileExprCopyToLoc(instrs *Instrs, to Location, e *semantic.Expr) error {
+func (c *Compiler) compileExprCopyToLoc(instrs *Instrs, to *Location, e *semantic.Expr) error {
 	loc, err := c.compileExpr(instrs, e)
 	if err != nil {
 		return err
@@ -331,7 +294,7 @@ func (c *Compiler) compileExprCopyToLoc(instrs *Instrs, to Location, e *semantic
 	return nil
 }
 
-func (c *Compiler) movLocToLoc(instrs *Instrs, s semantic.Size, to, from Location) {
+func (c *Compiler) movLocToLoc(instrs *Instrs, s semantic.Size, to, from *Location) {
 	if !to.IsMemory() {
 		panic("cannot assign to non-memory location")
 	}
@@ -344,9 +307,9 @@ func (c *Compiler) movLocToLoc(instrs *Instrs, s semantic.Size, to, from Locatio
 	case LTOffset, LTRegisterAddr:
 		// memory to memory copy, need a middle man register
 		copyReg := c.registers.allocate()
-		defer c.registers.free(copyReg)
+		defer c.freeLocation(copyReg)
 
-		instrs.movLocToLoc(s, copyReg, from, to)
+		instrs.movLocToLoc(s, copyReg.Register, from, to)
 	case LTLabel:
 		panic("impl")
 	default:
@@ -354,7 +317,7 @@ func (c *Compiler) movLocToLoc(instrs *Instrs, s semantic.Size, to, from Locatio
 	}
 }
 
-func (c *Compiler) compileExpr(instrs *Instrs, e *semantic.Expr) (Location, error) {
+func (c *Compiler) compileExpr(instrs *Instrs, e *semantic.Expr) (*Location, error) {
 	instrs.addComment("COMPILE: %v", e.String())
 
 	instrs.addIndent()
@@ -372,7 +335,7 @@ func (c *Compiler) compileExpr(instrs *Instrs, e *semantic.Expr) (Location, erro
 	case e.FuncCall != nil:
 		return c.compileFunctionCall(instrs, e.FuncCall)
 	case e.StringID != 0:
-		return Location{
+		return &Location{
 			Type:  LTLabel,
 			Label: c.stringLabel(e.StringID),
 		}, nil
@@ -399,13 +362,13 @@ func (c *Compiler) compileExpr(instrs *Instrs, e *semantic.Expr) (Location, erro
 	panic(fmt.Sprintf("unknown expr type: %+v", e))
 }
 
-func (c *Compiler) compileIndexExpr(instrs *Instrs, f *semantic.IndexExpr) (Location, error) {
+func (c *Compiler) compileIndexExpr(instrs *Instrs, f *semantic.IndexExpr) (*Location, error) {
 	indexLoc, err := c.compileExpr(instrs, f.Index)
 	if err != nil {
-		return Location{}, err
+		return nil, err
 	}
 
-	c.registers.reserve(RegA)
+	c.registers.reserve(instrs, RegA)
 
 	baseOffset := Offset(f.Expr.Type.SubType.Size())
 	instrs.multiplyConstUnsigned(int64(baseOffset), indexLoc)
@@ -417,7 +380,7 @@ func (c *Compiler) compileIndexExpr(instrs *Instrs, f *semantic.IndexExpr) (Loca
 
 	targetLoc, err := c.compileExpr(instrs, f.Expr)
 	if err != nil {
-		return Location{}, err
+		return nil, err
 	}
 
 	switch targetLoc.Type {
@@ -434,10 +397,10 @@ func (c *Compiler) compileIndexExpr(instrs *Instrs, f *semantic.IndexExpr) (Loca
 	return targetLoc, nil
 }
 
-func (c *Compiler) compileFieldExpr(instrs *Instrs, f *semantic.FieldExpr) (Location, error) {
+func (c *Compiler) compileFieldExpr(instrs *Instrs, f *semantic.FieldExpr) (*Location, error) {
 	loc, err := c.compileExpr(instrs, f.Expr)
 	if err != nil {
-		return Location{}, err
+		return nil, err
 	}
 
 	offset := fieldNameOffset(f.Expr.Type, f.Field)
@@ -460,7 +423,7 @@ func (c *Compiler) varOffset(v semantic.Var) Offset {
 	return c.locals.Offset(v)
 }
 
-func (c *Compiler) varExprLoc(v semantic.Var) (Location, error) {
+func (c *Compiler) varExprLoc(v semantic.Var) (*Location, error) {
 	offset := c.varOffset(v)
 
 	return offsetLoc(offset), nil
@@ -476,10 +439,15 @@ func (c *Compiler) compileIf(instrs *Instrs, ifs *semantic.If) error {
 		return err
 	}
 
-	instrs.movLocToReg(ifs.Condition.Type.Size(), loc, RegA)
-	instrs.addInstr("mov %s, 1", RawRBX)
+	condLoc := c.registers.allocate()
+	instrs.movLocToReg(ifs.Condition.Type.Size(), loc, condLoc.Register)
+	c.freeLocation(loc)
 
-	instrs.addInstr("cmp %s, %s", RawRAX, RawRBX)
+	compareLoc := c.registers.allocate()
+	instrs.movLiteral(ifs.Condition.Type.Size(), 1, compareLoc)
+	instrs.cmp(ifs.Condition.Type.Size(), condLoc.Register, compareLoc)
+	c.freeLocation(compareLoc)
+	c.freeLocation(condLoc)
 
 	endIfLabel := c.newLabel("end_if")
 	elseLabel := c.newLabel("else")
@@ -512,23 +480,25 @@ func (c *Compiler) newLabel(prefix string) string {
 	return fmt.Sprintf("%v_%d", prefix, c.labelC)
 }
 
-func (c *Compiler) compileCompare(instrs *Instrs, e *semantic.CompareOpExpr) (Location, error) {
-	rightLoc, err := c.compileExpr(instrs, e.Right)
-	if err != nil {
-		return Location{}, err
-	}
-
-	instrs.movLocToReg(e.Left.Type.Size(), rightLoc, RegD)
-
+func (c *Compiler) compileCompare(instrs *Instrs, e *semantic.CompareOpExpr) (*Location, error) {
 	leftLoc, err := c.compileExpr(instrs, e.Left)
 	if err != nil {
-		return Location{}, err
+		return nil, err
 	}
 
-	r10 := RegR10.Raw(e.Left.Type.Size())
-	instrs.addInstr("mov %s, 1", r10)
+	leftRegLoc := c.registers.allocate()
+	instrs.movLocToReg(e.Left.Type.Size(), leftLoc, leftRegLoc.Register)
+	c.freeLocation(leftLoc)
 
-	instrs.cmp(e.Left.Type.Size(), RegD, leftLoc)
+	rightLoc, err := c.compileExpr(instrs, e.Right)
+	if err != nil {
+		return nil, err
+	}
+
+	compareLoc := c.registers.allocate()
+	instrs.movLiteral(e.Left.Type.Size(), 1, compareLoc)
+
+	instrs.cmp(e.Left.Type.Size(), leftRegLoc.Register, rightLoc)
 
 	jump := c.newLabel("jump")
 
@@ -555,12 +525,12 @@ func (c *Compiler) compileCompare(instrs *Instrs, e *semantic.CompareOpExpr) (Lo
 		panic("missing op")
 	}
 
-	instrs.addInstr("mov %s, 0", r10)
+	instrs.movLiteral(e.Left.Type.Size(), 0, compareLoc)
 	instrs.addInstr("%s:", jump)
 
-	return Location{
+	return &Location{
 		Type:     LTRegisterValue,
-		Register: RegR10,
+		Register: compareLoc.Register,
 	}, nil
 }
 
@@ -577,10 +547,10 @@ func (c *Compiler) movToStack(instrs *Instrs, s semantic.Size, from Location) Of
 	}
 }
 
-func (c *Compiler) compileNumeric(instrs *Instrs, n *semantic.NumericOpExpr) (Location, error) {
+func (c *Compiler) compileNumeric(instrs *Instrs, n *semantic.NumericOpExpr) (*Location, error) {
 	rightLoc, err := c.compileExpr(instrs, n.Right)
 	if err != nil {
-		return Location{}, err
+		return nil, err
 	}
 
 	defer c.freeLocation(rightLoc)
@@ -589,26 +559,25 @@ func (c *Compiler) compileNumeric(instrs *Instrs, n *semantic.NumericOpExpr) (Lo
 
 	// check pointer arith
 	if n.Left.Type.Kind == semantic.KindPointer {
-		panic("impl reserve")
-		instrs.movInt64ToReg(int64(n.Left.Type.SubType.Size()), RegDI)
-		instrs.multiplySigned(n.Left.Type.Size(), RegDI, rightLoc)
+		pointerMultiplyLoc := c.registers.allocate()
 
-		rightLoc = regLocation(RegDI)
+		instrs.movInt64ToReg(int64(n.Left.Type.SubType.Size()), pointerMultiplyLoc.Register)
+		instrs.multiplySigned(n.Left.Type.Size(), pointerMultiplyLoc.Register, rightLoc)
+
+		c.freeLocation(rightLoc)
+		rightLoc = pointerMultiplyLoc
 		rightSize = semantic.Size64
 	}
 
-	//rightOffset := c.movToStack(instrs, rightSize, rightLoc) // TODO check this isn't needed
-	//rightLoc = offsetLoc(rightOffset)
-
 	leftLoc, err := c.compileExpr(instrs, n.Left)
 	if err != nil {
-		return Location{}, err
+		return nil, err
 	}
 
 	defer c.freeLocation(leftLoc)
 
 	const leftReg = RegA
-	c.registers.reserve(RegA)
+	c.registers.reserve(instrs, RegA)
 
 	instrs.movLocToReg(rightSize, leftLoc, leftReg)
 
@@ -625,7 +594,7 @@ func (c *Compiler) compileNumeric(instrs *Instrs, n *semantic.NumericOpExpr) (Lo
 		// todo handle usigned
 		instrs.multiplySigned(n.Left.Type.Size(), leftReg, rightLoc)
 	case semantic.NumOpDivide, semantic.NumOpMod:
-		c.registers.reserve(RegD) // need D for div instr
+		c.registers.reserve(instrs, RegD) // need D for div instr
 		defer c.registers.free(RegD)
 
 		instrs.divideSigned(n.Left.Type.Size(), regLocation(leftReg), rightLoc) // todo: don't actually need to copy to reg for this
@@ -639,9 +608,9 @@ func (c *Compiler) compileNumeric(instrs *Instrs, n *semantic.NumericOpExpr) (Lo
 		panic("missing op")
 	}
 
-	instrs.addComment("end numeric expr")
+	c.registers.free(RegA)
 
-	return Location{
+	return &Location{
 		Type:     LTRegisterValue,
 		Register: result,
 	}, nil
@@ -663,9 +632,15 @@ func (c *Compiler) compileLoop(instrs *Instrs, w *semantic.Loop) error {
 		return err
 	}
 
-	instrs.movLocToReg(w.Condition.Type.Size(), loc, RegA)
-	instrs.addInstr("mov %s, 1", RawRBX)
-	instrs.addInstr("cmp %s, %s", RawRAX, RawRBX)
+	condLoc := c.registers.allocate()
+	compareLoc := c.registers.allocate()
+
+	defer c.freeLocation(condLoc)
+	defer c.freeLocation(compareLoc)
+
+	instrs.movLocToReg(w.Condition.Type.Size(), loc, condLoc.Register)
+	instrs.movInt64ToReg(1, compareLoc.Register)
+	instrs.cmp(w.Condition.Type.Size(), condLoc.Register, compareLoc)
 
 	skip := c.newLabel("skip")
 	instrs.addInstr("jne %s", skip)
@@ -677,10 +652,13 @@ func (c *Compiler) compileLoop(instrs *Instrs, w *semantic.Loop) error {
 
 	if w.Action != nil {
 		instrs.addComment("finished body; do action")
-		_, err = c.compileExpr(instrs, w.Action)
+
+		actionLoc, err := c.compileExpr(instrs, w.Action)
 		if err != nil {
 			return err
 		}
+
+		c.freeLocation(actionLoc) // don't need, free immediately
 	}
 
 	instrs.addComment("start again")
@@ -704,15 +682,19 @@ func (c *Compiler) compileSwitch(instrs *Instrs, s *semantic.Switch) error {
 		return err
 	}
 
-	instrs.movLocToReg(s.Check.Type.Size(), checkLoc, RegA)
+	compareLoc := c.registers.allocate()
+
+	instrs.movLocToReg(s.Check.Type.Size(), checkLoc, compareLoc.Register)
+	c.freeLocation(checkLoc)
 
 	for i, sc := range s.Cases {
 		val := sc.Expr.ConstantValue()
 
-		//instrs.addInstr("mov %d, %s", RawRBX, val)
-		instrs.addInstr("cmp %s, %d", RawRAX, val)
+		instrs.addInstr("cmp %s, %d", compareLoc.Register.Raw(semantic.Size64), val)
 		instrs.addInstr("je %s", labels[i])
 	}
+
+	c.freeLocation(compareLoc)
 
 	// cases:
 	for i, sc := range s.Cases {
@@ -730,19 +712,19 @@ func (c *Compiler) compileSwitch(instrs *Instrs, s *semantic.Switch) error {
 	return nil
 }
 
-func (c *Compiler) compileAddressOf(instrs *Instrs, e *semantic.Expr) (Location, error) {
+func (c *Compiler) compileAddressOf(instrs *Instrs, e *semantic.Expr) (*Location, error) {
 	loc, err := c.compileExpr(instrs, e)
 	if err != nil {
-		return Location{}, err
+		return nil, err
 	}
 
 	if loc.Type != LTOffset {
-		return Location{}, fmt.Errorf("address of %s is not offset", loc.Type)
+		return nil, fmt.Errorf("address of %s is not offset", loc.Type)
 	}
 
-	reg := c.registers.allocate()
+	regLoc := c.registers.allocate()
 
-	instrs.addInstr("lea %s, [rbp-%d] ; addressOf", reg.Raw(semantic.Size64), loc.Offset)
+	instrs.addInstr("lea %s, [rbp-%d] ; addressOf", regLoc.Register.Raw(semantic.Size64), loc.Offset)
 
 	//if addr.IsStack() {
 	//	instrs.addInstr("lea %s, [rbp-%d] ; addressOf", RegA.Raw(typ.Size()), addr.stack)
@@ -751,66 +733,38 @@ func (c *Compiler) compileAddressOf(instrs *Instrs, e *semantic.Expr) (Location,
 	//	//instrs.addInstr("lea %s, [rel %s] ; addressOf", RegA.Raw(typ.Size()), addr.label)
 	//}
 
-	return Location{
+	return &Location{
 		Type:     LTRegisterValue,
-		Register: reg,
+		Register: regLoc.Register,
 	}, nil
 }
 
-func (c *Compiler) compileDeref(instrs *Instrs, e *semantic.Expr) (Location, error) {
+func (c *Compiler) compileDeref(instrs *Instrs, e *semantic.Expr) (*Location, error) {
 	if e.Type.Kind != semantic.KindPointer {
-		return Location{}, fmt.Errorf("dereference of %s is not a pointer", e.Type)
+		return nil, fmt.Errorf("dereference of %s is not a pointer", e.Type)
 	}
 
 	loc, err := c.compileExpr(instrs, e)
 	if err != nil {
-		return Location{}, err
+		return nil, err
 	}
 
-	reg := c.registers.allocate()
+	regLoc := c.registers.allocate()
 
 	// loc contains the address of the thing to be deref'd
-	instrs.movLocToReg(e.Type.Size(), loc, reg)
+	instrs.movLocToReg(semantic.Size64, loc, regLoc.Register)
+	c.freeLocation(loc)
 
-	return Location{
+	return &Location{
 		Type:     LTRegisterAddr,
-		Register: reg,
+		Register: regLoc.Register,
 	}, nil
 }
 
-func (c *Compiler) movExprToOffset(instrs *Instrs, typ semantic.Type, loc Location, to Offset) error {
-	switch loc.Type {
-	case LTLiteral:
-		instrs.movLiteral(typ.Size(), loc.Literal, offsetLoc(to))
-		return nil
-	case LTRegisterValue:
-		instrs.movFromRegToOffset(typ.Size(), loc.Register, to)
-		return nil
-	case LTOffset:
-		left := typ.Size()
-		from := loc.Offset
-
-		for left > 0 {
-			thisMove := min(8, left)
-
-			instrs.movOffsetToReg(thisMove, from, RegA)
-			instrs.movFromRegToOffset(thisMove, RegA, to)
-
-			from += Offset(thisMove)
-			to += Offset(thisMove)
-			left -= thisMove
-		}
-
-		return nil
-	default:
-		panic("invalid loc type")
-	}
-}
-
-func (c *Compiler) compileCast(instrs *Instrs, cast *semantic.Cast) (Location, error) {
+func (c *Compiler) compileCast(instrs *Instrs, cast *semantic.Cast) (*Location, error) {
 	loc, err := c.compileExpr(instrs, cast.Expr)
 	if err != nil {
-		return Location{}, err
+		return nil, err
 	}
 
 	if cast.To.Size() == cast.Expr.Type.Size() {
@@ -818,14 +772,18 @@ func (c *Compiler) compileCast(instrs *Instrs, cast *semantic.Cast) (Location, e
 		return loc, nil
 	}
 
-	reg := c.registers.allocate()
-	instrs.movLocToReg(cast.To.Size(), loc, reg)
+	regLoc := c.registers.allocate()
+	instrs.movLocToReg(cast.Expr.Type.Size(), loc, regLoc.Register)
 	c.freeLocation(loc)
 
-	return regLocation(reg), nil
+	return regLoc, nil
 }
 
-func (c *Compiler) freeLocation(loc Location) {
+func (c *Compiler) freeLocation(loc *Location) {
+	if loc == nil {
+		return
+	}
+
 	if loc.Type != LTRegisterValue && loc.Type != LTRegisterAddr {
 		return
 	}
@@ -846,13 +804,6 @@ func typeInstrSize(s semantic.Size) string {
 	}
 
 	panic("invalid")
-}
-
-func offsetLoc(o Offset) Location {
-	return Location{
-		Type:   LTOffset,
-		Offset: o,
-	}
 }
 
 func panicf(format string, args ...any) {

@@ -460,7 +460,7 @@ func (e *Expr) String() string {
 		s.WriteString(fmt.Sprintf("%v(%v)", e.Cast.To, e.Cast.Expr))
 	case e.Literal != nil:
 		if e.Type.Prim == PrimChar {
-			s.WriteString(fmt.Sprintf("'%s'", rune(*e.Literal)))
+			s.WriteString(fmt.Sprintf("'%c'", rune(*e.Literal)))
 		} else {
 			s.WriteString(strconv.FormatInt(*e.Literal, 10))
 		}

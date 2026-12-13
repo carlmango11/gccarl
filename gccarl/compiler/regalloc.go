@@ -30,46 +30,56 @@ func newRegisters() *Registers {
 	}
 }
 
-func (r *Registers) allocate() Register {
-	for reg, state := range r.reg {
-		if state.status != RegStatusFree {
-			continue
-		}
-
-		r.reg[reg].status = RegStatusUsed
-		return reg
+func (r *Registers) allocate() *Location {
+	loc, ok := r.tryAllocate()
+	if ok {
+		return loc
 	}
 
-	panic("impl reg") // TODO duplication with try
+	panic("impl reg")
 }
 
-func (r *Registers) tryAllocate() (Register, bool) {
-	for reg, state := range r.reg {
+func (r *Registers) tryAllocate() (*Location, bool) {
+	for _, reg := range allRegisters { // use list to avoid randomness
+		state := r.reg[reg]
+
 		if state.status != RegStatusFree {
 			continue
 		}
 
+		loc := regLocation(reg)
 		r.reg[reg].status = RegStatusUsed
-		return reg, true
+		r.reg[reg].user = loc
+
+		return loc, true
 	}
 
-	return RegUnset, false
+	return nil, false
 }
 
 func (r *Registers) reserve(instrs *Instrs, want Register) {
 	state := r.reg[want]
+	if state.status == RegStatusReserved {
+		panicf("attempted to double reserve %v", want)
+	}
+
 	if state.status == RegStatusFree {
 		state.status = RegStatusReserved
 		return
 	}
 
 	// have to move it to another register or memory
-	newReg, ok := r.tryAllocate()
+	newLoc, ok := r.tryAllocate()
 	if ok {
-		instrs.movFromReg(semantic.Size64, want, regLocation(newReg))
+		instrs.movFromReg(semantic.Size64, want, newLoc)
+
 		r.reg[want].status = RegStatusReserved
-		r.reg[newReg].user = r.reg[want].user
-		r.reg[newReg].user.Register = newReg
+
+		newRegState := r.reg[newLoc.Register]
+		newRegState.user = r.reg[want].user
+		r.reg[want].user = nil
+
+		newRegState.user.Register = newLoc.Register
 		return
 	}
 
@@ -87,12 +97,12 @@ func (r *Registers) free(x Register) {
 }
 
 // demotes register from being reserved to just being in use and gives a tracking Location
-func (r *Registers) unreserve(a Register) Location {
-	newReg := r.allocate() // TODO use memory if none free
-
+func (r *Registers) unreserve(a Register) *Location {
+	// TODO use memory if none free
 	r.reg[a].status = RegStatusUsed
-	newLoc := regLocation(newReg)
-	r.reg[a].user = &newLoc
+
+	newLoc := regLocation(a)
+	r.reg[a].user = newLoc
 
 	return newLoc
 }
