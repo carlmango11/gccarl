@@ -1,6 +1,10 @@
 package compiler
 
-import "github.com/carlmango11/gccarl/gccarl/semantic"
+import (
+	"log"
+
+	"github.com/carlmango11/gccarl/gccarl/semantic"
+)
 
 type registerStatus int
 
@@ -33,6 +37,7 @@ func newRegisters() *Registers {
 func (r *Registers) allocate() *Location {
 	loc, ok := r.tryAllocate()
 	if ok {
+		log.Printf("allocated %v", loc.Register)
 		return loc
 	}
 
@@ -92,6 +97,8 @@ func (r *Registers) free(x Register) {
 		panic("register not found")
 	}
 
+	log.Printf("freed %v", x)
+
 	regState.status = RegStatusFree
 	regState.user = nil
 }
@@ -104,5 +111,13 @@ func (r *Registers) unreserve(a Register) *Location {
 	newLoc := regLocation(a)
 	r.reg[a].user = newLoc
 
+	log.Printf("unreserved %v, swapped to %v", a, newLoc.Register)
+
 	return newLoc
+}
+
+// demotes register from being reserved to just being in use and gives a tracking Location
+func (r *Registers) unreserveAndFree(a Register) {
+	newLoc := r.unreserve(a)
+	r.free(newLoc.Register)
 }

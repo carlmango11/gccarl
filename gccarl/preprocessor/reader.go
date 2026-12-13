@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"os"
 	"path/filepath"
 
@@ -121,7 +120,7 @@ func (r *reader) Next() (*tokens.Token, error) {
 		}
 
 		if cTk != nil {
-			log.Printf(">> %v", cTk)
+			//log.Printf(">> %v", cTk)
 			return cTk, nil
 		}
 	}

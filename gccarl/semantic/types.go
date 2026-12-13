@@ -288,13 +288,38 @@ type Loop struct {
 type Statement struct {
 	DeclareInit *InitVar
 	Expr        *Expr
-	Return      *Expr
+	Return      *Return
 	Break       bool
 	Continue    bool
 	If          *If
 	Loop        *Loop
 	Compound    *Compound
 	Switch      *Switch
+}
+
+func (s Statement) String() string {
+	var sb strings.Builder
+
+	switch {
+	case s.If != nil:
+		sb.WriteString(s.If.String())
+	case s.Return != nil:
+		sb.WriteString(s.Return.String())
+	}
+
+	return sb.String()
+}
+
+type Return struct {
+	Expr *Expr
+}
+
+func (r Return) String() string {
+	if r.Expr == nil {
+		return "return"
+	}
+
+	return "return " + r.Expr.String()
 }
 
 type Switch struct {
@@ -316,6 +341,14 @@ type If struct {
 	Condition     *Expr
 	Statement     *Statement
 	ElseStatement *Statement
+}
+
+func (i If) String() string {
+	s := fmt.Sprintf("if (%v)", i.Condition)
+	if i.ElseStatement != nil {
+		s += " + else"
+	}
+	return s
 }
 
 type StringID int
@@ -455,7 +488,7 @@ func (e *Expr) String() string {
 	case e.Numeric != nil:
 		s.WriteString(e.Numeric.String())
 	case e.FuncCall != nil:
-		s.WriteString("funcCall")
+		s.WriteString(e.FuncCall.String())
 	case e.Cast != nil:
 		s.WriteString(fmt.Sprintf("%v(%v)", e.Cast.To, e.Cast.Expr))
 	case e.Literal != nil:
@@ -509,6 +542,15 @@ type Cast struct {
 type FuncCall struct {
 	Func FuncName
 	Args []*Expr
+}
+
+func (c FuncCall) String() string {
+	var argStrs []string
+	for _, arg := range c.Args {
+		argStrs = append(argStrs, arg.String())
+	}
+
+	return fmt.Sprintf("%s(%s)", c.Func, strings.Join(argStrs, ", "))
 }
 
 type Deref struct {

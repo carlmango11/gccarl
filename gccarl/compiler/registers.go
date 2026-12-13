@@ -6,16 +6,16 @@ import (
 	"github.com/carlmango11/gccarl/gccarl/semantic"
 )
 
-type Register int
+type Register string
 
 const (
-	RegUnset Register = iota
-	RegA
-	RegB
-	RegD
-	RegDI
-	RegSI
-	RegR10
+	RegUnset Register = "unset"
+	RegA     Register = "a"
+	RegB     Register = "b"
+	RegD     Register = "d"
+	RegDI    Register = "di"
+	RegSI    Register = "si"
+	RegR10   Register = "r10"
 )
 
 var allRegisters = []Register{

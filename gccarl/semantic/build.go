@@ -324,7 +324,9 @@ func (b *builder) toStatement(s *cparser.Statement) (*Statement, error) {
 		}
 
 		return &Statement{
-			Return: expr,
+			Return: &Return{
+				Expr: expr,
+			},
 		}, nil
 	case cparser.StatementTypeExpr:
 		expr, err := b.toExpr(s.Expr.Expr)

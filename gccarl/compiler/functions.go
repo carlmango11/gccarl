@@ -1,6 +1,8 @@
 package compiler
 
 import (
+	"fmt"
+
 	"github.com/carlmango11/gccarl/gccarl/semantic"
 )
 
@@ -19,6 +21,18 @@ func (c *Compiler) compileFuncDef(f *semantic.FuncDef) (*Instrs, error) {
 
 	for _, l := range f.Statements {
 		err := c.compileStatement(body, l)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	hasReturn := len(f.Statements) > 0 && f.Statements[len(f.Statements)-1].Return != nil
+	if !hasReturn {
+		if f.ReturnType.Kind != semantic.KindVoid && f.Name != "main" {
+			return nil, fmt.Errorf("missing return statement for %s function", f.Name)
+		}
+
+		err := c.compileReturn(body, nil)
 		if err != nil {
 			return nil, err
 		}

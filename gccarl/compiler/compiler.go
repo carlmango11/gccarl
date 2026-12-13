@@ -132,6 +132,10 @@ func (c *Compiler) compileStatement(instrs *Instrs, s *semantic.Statement) error
 		return nil
 	}
 
+	instrs.addComment("COMPILE statement: %v", s.String())
+	instrs.addIndent()
+	defer instrs.removeIndent()
+
 	var loc *Location
 	var err error
 
@@ -142,16 +146,7 @@ func (c *Compiler) compileStatement(instrs *Instrs, s *semantic.Statement) error
 		loc, err = c.compileExpr(instrs, s.Expr)
 		return err
 	case s.Return != nil:
-		loc, err = c.compileExpr(instrs, s.Return)
-		if err != nil {
-			return err
-		}
-
-		c.registers.reserve(instrs, RegA)
-		instrs.movLocToReg(s.Return.Type.Size(), loc, RegA)
-		c.registers.unreserve(RegA)
-
-		return nil
+		return c.compileReturn(instrs, s.Return.Expr)
 	case s.DeclareInit != nil:
 		err := c.compileDecInit(instrs, s.DeclareInit)
 		if err != nil {
@@ -323,7 +318,7 @@ func (c *Compiler) movLocToLoc(instrs *Instrs, s semantic.Size, to, from *Locati
 }
 
 func (c *Compiler) compileExpr(instrs *Instrs, e *semantic.Expr) (*Location, error) {
-	instrs.addComment("COMPILE: %v", e.String())
+	instrs.addComment("COMPILE expr: %v", e.String())
 
 	instrs.addIndent()
 	defer instrs.removeIndent()
@@ -371,6 +366,7 @@ func (c *Compiler) compileIndexExpr(instrs *Instrs, f *semantic.IndexExpr) (*Loc
 	if !f.Expr.Type.Indexable() {
 		return nil, fmt.Errorf(`invalid indexable expression type: %T: %s`, f.Expr.Type, f.Expr)
 	}
+
 	indexLoc, err := c.compileExpr(instrs, f.Index)
 	if err != nil {
 		return nil, err
@@ -402,7 +398,17 @@ func (c *Compiler) compileIndexExpr(instrs *Instrs, f *semantic.IndexExpr) (*Loc
 	switch targetLoc.Type {
 	case LTOffset:
 		startLoc = c.registers.allocate()
-		instrs.movLocToReg(f.Expr.Type.Size(), targetLoc, startLoc.Register)
+
+		switch f.Expr.Type.Kind {
+		case semantic.KindPointer:
+			// our starting address is the value at this offset
+			instrs.movLocToReg(f.Expr.Type.Size(), targetLoc, startLoc.Register)
+		case semantic.KindArray:
+			// otherwise the targetLoc IS the starting address
+			instrs.lea(targetLoc, startLoc.Register)
+		default:
+			panic("invalid type")
+		}
 	case LTRegisterAddr:
 		startLoc = targetLoc
 	default:
@@ -516,10 +522,11 @@ func (c *Compiler) compileCompare(instrs *Instrs, e *semantic.CompareOpExpr) (*L
 		return nil, err
 	}
 
+	instrs.cmp(e.Left.Type.Size(), leftRegLoc.Register, rightLoc)
+	c.freeLocation(rightLoc)
+
 	compareLoc := c.registers.allocate()
 	instrs.movLiteral(e.Left.Type.Size(), 1, compareLoc)
-
-	instrs.cmp(e.Left.Type.Size(), leftRegLoc.Register, rightLoc)
 
 	jump := c.newLabel("jump")
 
@@ -807,6 +814,25 @@ func (c *Compiler) freeLocation(loc *Location) {
 	}
 
 	c.registers.free(loc.Register)
+}
+
+func (c *Compiler) compileReturn(instrs *Instrs, expr *semantic.Expr) error {
+	if expr != nil {
+		loc, err := c.compileExpr(instrs, expr)
+		if err != nil {
+			return err
+		}
+
+		c.registers.reserve(instrs, RegA)
+		instrs.movLocToReg(expr.Type.Size(), loc, RegA)
+		c.freeLocation(loc)
+		c.registers.unreserveAndFree(RegA)
+	}
+
+	instrs.addInstr("mov rsp, rbp")
+	instrs.addInstr("pop rbp")
+	instrs.addInstr("ret")
+	return nil
 }
 
 func typeInstrSize(s semantic.Size) string {
