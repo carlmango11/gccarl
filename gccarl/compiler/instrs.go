@@ -43,6 +43,10 @@ func (i *Instrs) movLocToReg(s semantic.Size, from *Location, to Register) {
 	i.addInstr("mov %s, %s", to.Raw(s), locOperand(s, from))
 }
 
+func (i *Instrs) lea(from *Location, to Register) {
+	i.addInstr("lea %s, %s", regOperand(semantic.Size64, to), locOperand(semantic.Size64, from))
+}
+
 func (i *Instrs) movFromRegToOffset(s semantic.Size, from Register, to Offset) {
 	i.addInstr("mov %s, %s", offsetOperand(s, to), from.Raw(s))
 }
@@ -72,10 +76,6 @@ func (i *Instrs) multiplySigned(s semantic.Size, reg Register, l2 *Location) {
 }
 
 func (i *Instrs) multiplyConstUnsigned(c int64, l2 *Location) {
-	if l2.Register == RegA {
-		panic("accumulator in use")
-	}
-
 	i.movInt64ToReg(c, RegA)
 	i.addInstr("mul %s", locOperand(semantic.Size8, l2))
 }
@@ -153,7 +153,7 @@ func addrOperand(s semantic.Size, r Register) string {
 }
 
 func labelOperand(l DataLabel) string {
-	return fmt.Sprintf("%s [rel %s]", typeInstrSize(8), l)
+	return fmt.Sprintf("%s [rel %s]", typeInstrSize(8), string(l))
 }
 
 func regOperand(s semantic.Size, r Register) string {

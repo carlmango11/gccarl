@@ -44,7 +44,6 @@ func (c *Compiler) handleParamsDef(instrs *Instrs, ps []semantic.Var) {
 
 		offset := c.varOffset(p)
 		instrs.movFromRegToOffset(p.Type.Size(), paramReg[i], offset) // todo no need
-		c.registers.free(paramReg[i])
 	}
 }
 
@@ -64,13 +63,15 @@ func (c *Compiler) compileFunctionCall(instrs *Instrs, fc *semantic.FuncCall) (*
 		instrs.addComment("move arg %d for call to %s", i, fc.Func)
 
 		if expr.Type.Kind == semantic.KindArray {
-			instrs.addInstr("lea %s, [rbp-%d]", paramReg[i].Raw(8), paramLocs[i])
+			instrs.lea(paramLocs[i], paramReg[i])
 			continue
 		}
 
 		size := fc.Args[i].Type.Size()
 
 		c.registers.reserve(instrs, paramReg[i])
+		defer c.registers.free(paramReg[i])
+
 		instrs.movLocToReg(size, paramLocs[i], paramReg[i])
 	}
 
@@ -82,18 +83,4 @@ func (c *Compiler) compileFunctionCall(instrs *Instrs, fc *semantic.FuncCall) (*
 	}
 
 	return regLocation(RegA), nil
-}
-
-func regLocation(reg Register) *Location {
-	return &Location{
-		Type:     LTRegisterValue,
-		Register: reg,
-	}
-}
-
-func literalLoc(literal int64) *Location {
-	return &Location{
-		Type:    LTLiteral,
-		Literal: literal,
-	}
 }

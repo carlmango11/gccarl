@@ -35,3 +35,23 @@ func offsetLoc(o Offset) *Location {
 		Offset: o,
 	}
 }
+func regLocation(reg Register) *Location {
+	return &Location{
+		Type:     LTRegisterValue,
+		Register: reg,
+	}
+}
+
+func addrLocation(register Register) *Location {
+	return &Location{
+		Type:     LTRegisterAddr,
+		Register: register,
+	}
+}
+
+func literalLoc(literal int64) *Location {
+	return &Location{
+		Type:    LTLiteral,
+		Literal: literal,
+	}
+}

@@ -370,34 +370,36 @@ type Main_MainOption struct {
 type OperatorType string
 
 const (
-	OperatorTypeGte        OperatorType = "gte"
-	OperatorTypeLte        OperatorType = "lte"
-	OperatorTypeMod        OperatorType = "mod"
-	OperatorTypeLess       OperatorType = "less"
-	OperatorTypeEqual      OperatorType = "equal"
-	OperatorTypeNotEqual   OperatorType = "not-equal"
-	OperatorTypePlus       OperatorType = "plus"
-	OperatorTypeMinus      OperatorType = "minus"
-	OperatorTypeDivide     OperatorType = "divide"
-	OperatorTypeMultiply   OperatorType = "multiply"
-	OperatorTypeAssign     OperatorType = "assign"
-	OperatorTypeAdd_equals OperatorType = "add_equals"
+	OperatorTypeGte          OperatorType = "gte"
+	OperatorTypeLte          OperatorType = "lte"
+	OperatorTypeMod          OperatorType = "mod"
+	OperatorTypeLess         OperatorType = "less"
+	OperatorTypeEqual        OperatorType = "equal"
+	OperatorTypeNotEqual     OperatorType = "not-equal"
+	OperatorTypePlus         OperatorType = "plus"
+	OperatorTypeMinus        OperatorType = "minus"
+	OperatorTypeDivide       OperatorType = "divide"
+	OperatorTypeMultiply     OperatorType = "multiply"
+	OperatorTypeAssign       OperatorType = "assign"
+	OperatorTypeAdd_equals   OperatorType = "add_equals"
+	OperatorTypeMinus_equals OperatorType = "minus_equals"
 )
 
 type Operator struct {
-	Type       OperatorType
-	Gte        *Operator_GteOption        `json:",omitempty"`
-	Lte        *Operator_LteOption        `json:",omitempty"`
-	Mod        *Operator_ModOption        `json:",omitempty"`
-	Less       *Operator_LessOption       `json:",omitempty"`
-	Equal      *Operator_EqualOption      `json:",omitempty"`
-	NotEqual   *Operator_NotEqualOption   `json:",omitempty"`
-	Plus       *Operator_PlusOption       `json:",omitempty"`
-	Minus      *Operator_MinusOption      `json:",omitempty"`
-	Divide     *Operator_DivideOption     `json:",omitempty"`
-	Multiply   *Operator_MultiplyOption   `json:",omitempty"`
-	Assign     *Operator_AssignOption     `json:",omitempty"`
-	Add_equals *Operator_Add_equalsOption `json:",omitempty"`
+	Type         OperatorType
+	Gte          *Operator_GteOption          `json:",omitempty"`
+	Lte          *Operator_LteOption          `json:",omitempty"`
+	Mod          *Operator_ModOption          `json:",omitempty"`
+	Less         *Operator_LessOption         `json:",omitempty"`
+	Equal        *Operator_EqualOption        `json:",omitempty"`
+	NotEqual     *Operator_NotEqualOption     `json:",omitempty"`
+	Plus         *Operator_PlusOption         `json:",omitempty"`
+	Minus        *Operator_MinusOption        `json:",omitempty"`
+	Divide       *Operator_DivideOption       `json:",omitempty"`
+	Multiply     *Operator_MultiplyOption     `json:",omitempty"`
+	Assign       *Operator_AssignOption       `json:",omitempty"`
+	Add_equals   *Operator_Add_equalsOption   `json:",omitempty"`
+	Minus_equals *Operator_Minus_equalsOption `json:",omitempty"`
 }
 type Operator_GteOption struct {
 	GTE GTE
@@ -445,6 +447,10 @@ type Operator_AssignOption struct {
 
 type Operator_Add_equalsOption struct {
 	PLUS_EQUALS PLUS_EQUALS
+}
+
+type Operator_Minus_equalsOption struct {
+	MINUS_EQUALS MINUS_EQUALS
 }
 
 type ParamDefType string
@@ -988,6 +994,7 @@ type LSQUARE string
 type LTE string
 type MINUS string
 type MINUSMINUS string
+type MINUS_EQUALS string
 type NOT_EQUALS string
 type NUM string
 type PERCENT string

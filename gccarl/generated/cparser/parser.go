@@ -1028,6 +1028,16 @@ func (p *parseState) parseOperator(pos int, buckets *bucketEntry) []parseMatch[*
 			matches = append(matches, parseMatch[*Operator]{value: &Operator{Type: OperatorTypeAdd_equals, Add_equals: &value}, end: state.end, buckets: state.buckets})
 		}
 	}
+	{
+		states := []parseMatch[Operator_Minus_equalsOption]{{end: pos, buckets: buckets}}
+		states = extendMatches(states, func(pos int, buckets *bucketEntry) []parseMatch[MINUS_EQUALS] {
+			return matchToken[MINUS_EQUALS](p, pos, buckets, "MINUS_EQUALS", "")
+		}, func(value *Operator_Minus_equalsOption, child MINUS_EQUALS) { value.MINUS_EQUALS = child })
+		for _, state := range states {
+			value := state.value
+			matches = append(matches, parseMatch[*Operator]{value: &Operator{Type: OperatorTypeMinus_equals, Minus_equals: &value}, end: state.end, buckets: state.buckets})
+		}
+	}
 	if p.cacheOperator == nil {
 		p.cacheOperator = map[parseKey][]parseMatch[*Operator]{}
 	}

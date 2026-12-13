@@ -311,7 +311,12 @@ func (c *Compiler) movLocToLoc(instrs *Instrs, s semantic.Size, to, from *Locati
 
 		instrs.movLocToLoc(s, copyReg.Register, from, to)
 	case LTLabel:
-		panic("impl")
+		// memory to memory copy, need a middle man register
+		copyReg := c.registers.allocate()
+		defer c.freeLocation(copyReg)
+
+		instrs.lea(from, copyReg.Register)
+		instrs.movFromReg(semantic.Size64, copyReg.Register, to)
 	default:
 		panicf("invalid loc to loc mov: %v", from.Type)
 	}
@@ -363,38 +368,54 @@ func (c *Compiler) compileExpr(instrs *Instrs, e *semantic.Expr) (*Location, err
 }
 
 func (c *Compiler) compileIndexExpr(instrs *Instrs, f *semantic.IndexExpr) (*Location, error) {
+	if !f.Expr.Type.Indexable() {
+		return nil, fmt.Errorf(`invalid indexable expression type: %T: %s`, f.Expr.Type, f.Expr)
+	}
 	indexLoc, err := c.compileExpr(instrs, f.Index)
 	if err != nil {
 		return nil, err
 	}
 
-	c.registers.reserve(instrs, RegA)
+	if indexLoc.Type == LTLiteral {
+		// known at compile time
+		indexLoc.Literal *= int64(f.Expr.Type.SubType.Size())
+	} else {
+		// need to calc at runtime. Size of type * index. Put that back in the indexLoc
+		c.registers.reserve(instrs, RegA)
 
-	baseOffset := Offset(f.Expr.Type.SubType.Size())
-	instrs.multiplyConstUnsigned(int64(baseOffset), indexLoc)
+		baseOffset := Offset(f.Expr.Type.SubType.Size())
+		instrs.multiplyConstUnsigned(int64(baseOffset), indexLoc)
 
-	indexMultipliedLoc := c.registers.unreserve(RegA)
+		indexLoc = c.registers.unreserve(RegA)
+	}
 
-	// result is in acc
-	// TODO: optimisation here for indices known at compile time
+	c.freeLocation(indexLoc)
 
 	targetLoc, err := c.compileExpr(instrs, f.Expr)
 	if err != nil {
 		return nil, err
 	}
 
+	var startLoc *Location
+	defer c.freeLocation(startLoc)
+
 	switch targetLoc.Type {
 	case LTOffset:
-		panic("need a new type of runtime offset?")
-		instrs.sub(semantic.Size64, RegD, indexMultipliedLoc) // TODO completely wrong
-		//targetLoc.Offset -= offset
-	case LTRegisterValue:
-		panic("cannot index into register")
+		startLoc = c.registers.allocate()
+		instrs.movLocToReg(f.Expr.Type.Size(), targetLoc, startLoc.Register)
+	case LTRegisterAddr:
+		startLoc = targetLoc
 	default:
 		panic("invalid location")
 	}
 
-	return targetLoc, nil
+	instrs.add(semantic.Size64, startLoc.Register, indexLoc)
+
+	resultLoc := c.registers.allocate()
+	instrs.movLocToReg(f.Expr.Type.SubType.Size(), addrLocation(startLoc.Register), resultLoc.Register)
+	c.freeLocation(startLoc)
+
+	return resultLoc, nil
 }
 
 func (c *Compiler) compileFieldExpr(instrs *Instrs, f *semantic.FieldExpr) (*Location, error) {
@@ -755,10 +776,7 @@ func (c *Compiler) compileDeref(instrs *Instrs, e *semantic.Expr) (*Location, er
 	instrs.movLocToReg(semantic.Size64, loc, regLoc.Register)
 	c.freeLocation(loc)
 
-	return &Location{
-		Type:     LTRegisterAddr,
-		Register: regLoc.Register,
-	}, nil
+	return addrLocation(regLoc.Register), nil
 }
 
 func (c *Compiler) compileCast(instrs *Instrs, cast *semantic.Cast) (*Location, error) {

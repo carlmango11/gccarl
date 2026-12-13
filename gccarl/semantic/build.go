@@ -1080,8 +1080,9 @@ func toAddSub1Op(subExpr *Expr, op NumericOp) *Expr {
 }
 
 var assignOperations = map[cparser.OperatorType]bool{
-	cparser.OperatorTypeAssign:     true,
-	cparser.OperatorTypeAdd_equals: true,
+	cparser.OperatorTypeAssign:       true,
+	cparser.OperatorTypeAdd_equals:   true,
+	cparser.OperatorTypeMinus_equals: true,
 }
 
 func (b *builder) fromOperatorExp(compExpr *cparser.CompExpr_CompExprOption) (*Expr, error) {
@@ -1226,7 +1227,8 @@ func (b *builder) fromAssignOperatorExpr(leftExpr *Expr, rightExpr *Expr, operat
 		return nil, err
 	}
 
-	if operatorType == cparser.OperatorTypeAssign {
+	switch operatorType {
+	case cparser.OperatorTypeAssign:
 		return &Expr{
 			Type: leftExpr.Type,
 			Assign: &Assign{
@@ -1234,9 +1236,7 @@ func (b *builder) fromAssignOperatorExpr(leftExpr *Expr, rightExpr *Expr, operat
 				Expr: castExpr,
 			},
 		}, nil
-	}
-
-	if operatorType == cparser.OperatorTypeAdd_equals {
+	case cparser.OperatorTypeAdd_equals:
 		return &Expr{
 			Type: leftExpr.Type,
 			Assign: &Assign{
@@ -1246,6 +1246,21 @@ func (b *builder) fromAssignOperatorExpr(leftExpr *Expr, rightExpr *Expr, operat
 					Numeric: &NumericOpExpr{
 						Left:  leftExpr,
 						Op:    NumOpAdd,
+						Right: castExpr,
+					},
+				},
+			},
+		}, nil
+	case cparser.OperatorTypeMinus_equals:
+		return &Expr{
+			Type: leftExpr.Type,
+			Assign: &Assign{
+				To: leftExpr,
+				Expr: &Expr{
+					Type: leftExpr.Type,
+					Numeric: &NumericOpExpr{
+						Left:  leftExpr,
+						Op:    NumOpSub,
 						Right: castExpr,
 					},
 				},

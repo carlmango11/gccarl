@@ -27,8 +27,8 @@ func TestPrograms(t *testing.T) {
 
 	exclude := map[string]bool{
 		//"printf.c": true,
-		"comments.c":     true,
-		"array_equals.c": true,
+		"comments.c": true,
+		//"array_equals.c": true,
 		//"pointer_cast.c": true,
 	}
 

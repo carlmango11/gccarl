@@ -114,6 +114,7 @@ operator:
     multiply:ASTERISKS
     assign:EQUALS
     add_equals:PLUS_EQUALS
+    minus_equals:MINUS_EQUALS
 
 statement:
     dec-assign:dec-assign SEMI

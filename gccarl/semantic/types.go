@@ -460,14 +460,14 @@ func (e *Expr) String() string {
 		s.WriteString(fmt.Sprintf("%v(%v)", e.Cast.To, e.Cast.Expr))
 	case e.Literal != nil:
 		if e.Type.Prim == PrimChar {
-			s.WriteString(fmt.Sprintf("'%c'", rune(*e.Literal)))
+			s.WriteString(strconv.Quote(string(rune(*e.Literal))))
 		} else {
 			s.WriteString(strconv.FormatInt(*e.Literal, 10))
 		}
 	case e.Var != nil:
 		s.WriteString(e.Var.String())
 	case e.Index != nil:
-		s.WriteString("index")
+		s.WriteString(fmt.Sprintf("%s[%v]", e.Index.Expr, e.Index.Index))
 	case e.AddressOf != nil:
 		s.WriteString(fmt.Sprintf("&%s", e.AddressOf))
 	case e.Field != nil:
