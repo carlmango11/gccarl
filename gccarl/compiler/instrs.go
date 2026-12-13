@@ -2,22 +2,24 @@ package compiler
 
 import (
 	"fmt"
+	"strconv"
 
 	"github.com/carlmango11/gccarl/gccarl/semantic"
 )
 
 type Instrs struct {
 	instrs []Instr
+	indent int
 }
 
 func (i *Instrs) addInstr(format string, args ...any) {
 	instr := fmt.Sprintf(format, args...)
-	i.instrs = append(i.instrs, Instr(instr))
+	i.instrs = append(i.instrs, Instr{instr, i.indent})
 }
 
-func (i *Instrs) addInstrsIndent(inner *Instrs) {
+func (i *Instrs) addInstrs(inner *Instrs) {
 	for _, instr := range inner.instrs {
-		i.instrs = append(i.instrs, "\t"+instr)
+		i.instrs = append(i.instrs, instr)
 	}
 }
 
@@ -41,12 +43,16 @@ func (i *Instrs) movLocToReg(s semantic.Size, from Location, to Register) {
 	i.addInstr("mov %s, %s", to.Raw(s), locOperand(s, from))
 }
 
-func (i *Instrs) movFromReg(s semantic.Size, from Register, to Offset) {
+func (i *Instrs) movFromRegToOffset(s semantic.Size, from Register, to Offset) {
 	i.addInstr("mov %s, %s", offsetOperand(s, to), from.Raw(s))
 }
 
-func (i *Instrs) movFromAddressToReg(from, to RawReg) {
-	i.addInstr("mov %s, [%s]", to, from)
+func (i *Instrs) movFromReg(s semantic.Size, from Register, to Location) {
+	i.addInstr("mov %s, %s", locOperand(s, to), from.Raw(s))
+}
+
+func (i *Instrs) movLiteral(s semantic.Size, lit int64, to Location) {
+	i.addInstr("mov %s, %d", locOperand(s, to), lit)
 }
 
 func (i *Instrs) cmp(s semantic.Size, reg Register, l2 Location) {
@@ -101,53 +107,76 @@ func (i *Instrs) addN(s semantic.Size, reg Register, n int) {
 	i.addInstr("add %s, %d", reg.Raw(s), n)
 }
 
-func (i *Instrs) movLocToOffset(size semantic.Size, loc Location, to Offset) {
-	switch loc.Type {
-	case LTRegister:
-		i.movFromReg(size, loc.Register, to)
-	case LTOffset:
-		i.movOffsetToOffset(size, loc.Offset, to)
-	case LTPointer:
-		i.mov
-	default:
-		panic("invalid")
-	}
-}
-
-func (i *Instrs) movOffsetToOffset(size semantic.Size, from, to Offset) {
+func (i *Instrs) movLocToLoc(size semantic.Size, copyReg Register, from, to Location) {
 	remain := size
 
 	for remain > 0 {
 		m := min(size, remain)
 
-		i.addInstr("mov %s, %s", offsetOperand(m, to), offsetOperand(m, from))
+		i.movLocToReg(m, from, copyReg)
+		i.movFromReg(m, copyReg, to)
+
 		remain -= m
-		from += Offset(m)
-		to += Offset(m)
+
+		from = i.advanceLocation(size, from, m)
+		to = i.advanceLocation(size, to, m)
 	}
+}
+
+func (i *Instrs) advanceLocation(size semantic.Size, l Location, advanceBy semantic.Size) Location {
+	switch l.Type {
+	case LTRegisterAddr:
+		i.addN(size, l.Register, int(advanceBy))
+	case LTOffset:
+		l.Offset += Offset(size)
+	default:
+		panic("invalid advance loc")
+	}
+
+	return l
+}
+
+func (i *Instrs) addIndent() {
+	i.indent++
+}
+
+func (i *Instrs) removeIndent() {
+	i.indent--
 }
 
 func offsetOperand(s semantic.Size, o Offset) string {
 	return fmt.Sprintf("%s [rbp-%d]", typeInstrSize(s), o)
 }
 
+func addrOperand(s semantic.Size, r Register) string {
+	return fmt.Sprintf("%s [%s]", typeInstrSize(s), string(r.Raw(s)))
+}
+
 func labelOperand(l DataLabel) string {
 	return fmt.Sprintf("%s [rel %s]", typeInstrSize(8), l)
 }
 
+func regOperand(s semantic.Size, r Register) string {
+	return string(r.Raw(s))
+}
+
 func locOperand(s semantic.Size, l Location) string {
 	switch l.Type {
-	case LTRegister:
+	case LTRegisterValue:
 		if l.Register == RegUnset {
 			panic("unset register in location")
 		}
 
-		return string(l.Register.Raw(s))
+		return regOperand(s, l.Register)
 	case LTOffset:
 		return offsetOperand(s, l.Offset)
+	case LTRegisterAddr:
+		return addrOperand(s, l.Register)
 	case LTLabel:
 		return labelOperand(l.Label)
+	case LTLiteral:
+		return strconv.FormatInt(l.Literal, 10)
 	}
 
-	panic("invalid")
+	panic("invalid loc operand type")
 }

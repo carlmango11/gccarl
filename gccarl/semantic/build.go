@@ -476,10 +476,8 @@ func (b *builder) fromSubExpr(sub *cparser.SubExpr) (*Expr, error) {
 			}
 
 			return &Expr{
-				Type: int64Type(),
-				Literal: &Literal{
-					Int: i,
-				},
+				Type:    int64Type(),
+				Literal: &i,
 			}, nil
 		case cparser.ValueTypeChar:
 			chStr := v.Value.Char.CHAR[1 : len(v.Value.Char.CHAR)-1]
@@ -492,12 +490,12 @@ func (b *builder) fromSubExpr(sub *cparser.SubExpr) (*Expr, error) {
 				return nil, fmt.Errorf("char too long")
 			}
 
+			intVal := int64(chStr[0])
+
 			if len(chStr) == 1 {
 				return &Expr{
-					Type: charType(),
-					Literal: &Literal{
-						Char: chStr[0],
-					},
+					Type:    charType(),
+					Literal: &intVal,
 				}, nil
 			}
 
@@ -517,11 +515,11 @@ func (b *builder) fromSubExpr(sub *cparser.SubExpr) (*Expr, error) {
 				charByte = unquoted[0]
 			}
 
+			intVal = int64(charByte)
+
 			return &Expr{
-				Type: charType(),
-				Literal: &Literal{
-					Char: charByte,
-				},
+				Type:    charType(),
+				Literal: &intVal,
 			}, nil
 		default:
 			panic("invalid value expression: " + string(v.Value.Type))
@@ -1054,6 +1052,8 @@ func (b *builder) fromCompoundExpr(comp *cparser.Expr_CompOption) (*Expr, error)
 }
 
 func toAddSub1Op(subExpr *Expr, op NumericOp) *Expr {
+	var intVal int64 = 1
+
 	// TODO check is int
 	numExpr := &Expr{
 		Type: subExpr.Type,
@@ -1061,10 +1061,8 @@ func toAddSub1Op(subExpr *Expr, op NumericOp) *Expr {
 			Left: subExpr,
 			Op:   op,
 			Right: &Expr{
-				Type: subExpr.Type,
-				Literal: &Literal{
-					Int: 1, // TODO other types
-				},
+				Type:    subExpr.Type,
+				Literal: &intVal, // todo other types
 			},
 		},
 	}
@@ -1192,11 +1190,11 @@ func (b *builder) toSizeOf(s *cparser.SizeofArgs) (*Expr, error) {
 			return nil, err
 		}
 
+		intVal := int64(int64(typ.Size()))
+
 		return &Expr{
-			Type: int64Type(), // TODO should be a size type?
-			Literal: &Literal{
-				Int: int64(typ.Size()), // todo potential error
-			},
+			Type:    int64Type(), // TODO should be a size type?
+			Literal: &intVal,
 		}, nil
 	case cparser.SizeofArgsTypeExpr:
 		e, err := b.toExpr(s.Expr.Expr)
@@ -1204,11 +1202,11 @@ func (b *builder) toSizeOf(s *cparser.SizeofArgs) (*Expr, error) {
 			return nil, err
 		}
 
+		intVal := int64(e.Type.Size())
+
 		return &Expr{
-			Type: int64Type(), // TODO should be a size type?
-			Literal: &Literal{
-				Int: int64(e.Type.Size()), // todo potential error
-			},
+			Type:    int64Type(), // TODO should be a size type?
+			Literal: &intVal,
 		}, nil
 	}
 

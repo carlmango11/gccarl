@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/carlmango11/gccarl/gccarl/semantic"
 )
@@ -11,9 +12,10 @@ type LocationType int
 const (
 	LTUnset LocationType = iota
 	LTOffset
-	LTRegister
+	LTRegisterValue
 	LTLabel
-	LTPointer
+	LTRegisterAddr
+	LTLiteral
 )
 
 type Location struct {
@@ -21,10 +23,28 @@ type Location struct {
 	Offset   Offset
 	Register Register
 	Label    DataLabel
-	Pointer  *Location
+	Literal  int64
 }
 
-type Instr string
+// tells us whether this references a location in memory
+func (l Location) IsMemory() bool {
+	switch l.Type {
+	case LTLabel, LTRegisterValue:
+		return false
+	default:
+		return true
+	}
+}
+
+type Instr struct {
+	instr  string
+	indent int
+}
+
+func (i Instr) String() string {
+	return strings.Repeat("\t", i.indent) + i.instr
+}
+
 type DataLabel string
 
 type FuncDef struct {
@@ -36,14 +56,14 @@ type Compiler struct {
 	funcs  map[semantic.FuncName]*FuncDef
 	labelC int
 
-	globals map[semantic.VarID]Offset // TODO relative offset?
-	locals  *StackVars
-	reg     map[Register]bool
+	globals   map[semantic.VarID]Offset // TODO relative offset?
+	locals    *StackVars
+	registers *Registers
 }
 
 func New() *Compiler {
 	return &Compiler{
-		reg: make(map[Register]bool),
+		registers: newRegisters(),
 		funcs: map[semantic.FuncName]*FuncDef{
 			"assert": {
 				ReturnType: semantic.Type{
@@ -67,13 +87,13 @@ func (c *Compiler) Compile(prog *semantic.Program) ([]byte, error) {
 		return nil, err
 	}
 
-	var output []byte
+	var output strings.Builder
 	for _, instr := range instrs.instrs {
-		output = append(output, instr...)
-		output = append(output, '\n')
+		output.WriteString(instr.String())
+		output.WriteString("\n")
 	}
 
-	return output, nil
+	return []byte(output.String()), nil
 }
 
 func (c *Compiler) compile(prog *semantic.Program) (*Instrs, error) {
@@ -89,7 +109,7 @@ func (c *Compiler) compile(prog *semantic.Program) (*Instrs, error) {
 	full.addInstr("\tcall main")
 	full.addInstr("\thlt")
 
-	full.instrs = append(full.instrs, assertRoutine...)
+	addBuiltInRoutines(full)
 
 	for _, fd := range prog.FuncDefs {
 		c.funcs[fd.Name] = &FuncDef{
@@ -105,10 +125,24 @@ func (c *Compiler) compile(prog *semantic.Program) (*Instrs, error) {
 		}
 
 		full.addInstr("%s:", fd.Name)
-		full.addInstrsIndent(funcInstrs)
+		full.addInstrs(funcInstrs)
 	}
 
 	return full, nil
+}
+
+func addBuiltInRoutines(i *Instrs) {
+	i.addInstr("assert:")
+
+	i.addIndent()
+	defer i.removeIndent()
+
+	i.addInstr("push rbp")
+	i.addInstr("mov rbp, rsp")
+	i.addInstr("mov rax, 9")
+	i.addInstr("syscall")
+	i.addInstr("pop rbp")
+	i.addInstr("ret")
 }
 
 func (c *Compiler) addDataSection(prog *semantic.Program, full *Instrs) {
@@ -127,15 +161,22 @@ func (c *Compiler) compileStatement(instrs *Instrs, s *semantic.Statement) error
 		return nil
 	}
 
+	var loc Location
+	var err error
+
+	defer c.freeLocation(loc)
+
 	switch {
 	case s.Expr != nil:
-		_, err := c.compileExpr(instrs, s.Expr)
+		loc, err = c.compileExpr(instrs, s.Expr)
 		return err
 	case s.Return != nil:
-		loc, err := c.compileExpr(instrs, s.Return)
+		loc, err = c.compileExpr(instrs, s.Return)
 		if err != nil {
 			return err
 		}
+
+		c.registers.reserve(RegA) // kinda pointeless as I'll free it immediately?
 
 		instrs.movLocToReg(s.Return.Type.Size(), loc, RegA)
 
@@ -171,20 +212,16 @@ func (c *Compiler) compileDecInit(instrs *Instrs, a *semantic.InitVar) error {
 	instrs.addComment("START declare and assign %v", a.Var.Name)
 	defer instrs.addComment("END declare and assign %v", a.Var.Name)
 
-	offset := c.varOffset(a.Var)
+	toOffset := c.varOffset(a.Var)
+	toLoc := offsetLoc(toOffset)
 
 	switch {
 	case a.Initialiser.List != nil:
-		return c.compileInitialiser(instrs, a.Var.Type, offset, a.Initialiser)
+		return c.compileInitialiser(instrs, a.Var.Type, toOffset, a.Initialiser)
+	case a.Initialiser.Expr != nil:
+		return c.compileExprCopyToLoc(instrs, toLoc, a.Initialiser.Expr)
 	default:
-		reg, err := c.compileExprCopyToOffset(instrs, a.Initialiser.Expr)
-		if err != nil {
-			return err
-		}
-
-		instrs.movFromReg(a.Var.Type.Size(), reg, offset)
-
-		return nil
+		panic("invalid initialiser type")
 	}
 }
 
@@ -267,16 +304,13 @@ func (c *Compiler) compileAssign(instrs *Instrs, to, e *semantic.Expr) (Location
 		return Location{}, err
 	}
 
-	//if to.Deref != nil {
-	//	// I should have a pointer here
-	//	instrs.movFromAddressToReg()
-	//}
+	defer c.freeLocation(toLoc)
 
 	if toLoc.Type != LTOffset {
 		panicf("cannot write to %v", toLoc.Type)
 	}
 
-	err := c.compileExprCopyToOffset(instrs, toLoc.Offset, e)
+	err = c.compileExprCopyToLoc(instrs, toLoc, e)
 	if err != nil {
 		return Location{}, err
 	}
@@ -284,17 +318,47 @@ func (c *Compiler) compileAssign(instrs *Instrs, to, e *semantic.Expr) (Location
 	return toLoc, nil
 }
 
-func (c *Compiler) compileExprCopyToOffset(instrs *Instrs, to Offset, e *semantic.Expr) error {
+func (c *Compiler) compileExprCopyToLoc(instrs *Instrs, to Location, e *semantic.Expr) error {
 	loc, err := c.compileExpr(instrs, e)
 	if err != nil {
 		return err
 	}
 
-	instrs.movLocToOffset(e.Type.Size(), loc, to)
+	defer c.freeLocation(loc)
+
+	c.movLocToLoc(instrs, e.Type.Size(), to, loc)
+
+	return nil
+}
+
+func (c *Compiler) movLocToLoc(instrs *Instrs, s semantic.Size, to, from Location) {
+	if !to.IsMemory() {
+		panic("cannot assign to non-memory location")
+	}
+
+	switch from.Type {
+	case LTRegisterValue:
+		instrs.movFromReg(s, from.Register, to)
+	case LTLiteral:
+		instrs.movLiteral(s, from.Literal, to)
+	case LTOffset, LTRegisterAddr:
+		// memory to memory copy, need a middle man register
+		copyReg := c.registers.allocate()
+		defer c.registers.free(copyReg)
+
+		instrs.movLocToLoc(s, copyReg, from, to)
+	case LTLabel:
+		panic("impl")
+	default:
+		panicf("invalid loc to loc mov: %v", from.Type)
+	}
 }
 
 func (c *Compiler) compileExpr(instrs *Instrs, e *semantic.Expr) (Location, error) {
-	instrs.addComment("COMPILE expr: %v", e.String())
+	instrs.addComment("COMPILE: %v", e.String())
+
+	instrs.addIndent()
+	defer instrs.removeIndent()
 
 	switch {
 	case e.Assign != nil:
@@ -306,7 +370,7 @@ func (c *Compiler) compileExpr(instrs *Instrs, e *semantic.Expr) (Location, erro
 	case e.Numeric != nil:
 		return c.compileNumeric(instrs, e.Numeric)
 	case e.FuncCall != nil:
-		return c.functionCall(instrs, e.FuncCall)
+		return c.compileFunctionCall(instrs, e.FuncCall)
 	case e.StringID != 0:
 		return Location{
 			Type:  LTLabel,
@@ -316,19 +380,7 @@ func (c *Compiler) compileExpr(instrs *Instrs, e *semantic.Expr) (Location, erro
 	case e.Literal != nil:
 		switch e.Type.Kind {
 		case semantic.KindPrimitive:
-			switch e.Type.Prim {
-			case semantic.PrimInt32:
-				instrs.movInt32ToReg(int32(e.Literal.Int), RegA) // todo: implementation specific, just truncate for now
-				return regLocation(RegA), nil
-			case semantic.PrimInt64:
-				instrs.movInt64ToReg(e.Literal.Int, RegA)
-				return regLocation(RegA), nil
-			case semantic.PrimChar:
-				instrs.movByteToReg(e.Literal.Char, RegA)
-				return regLocation(RegA), nil // todo return lit
-			default:
-				panic("invalid prim")
-			}
+			return literalLoc(*e.Literal), nil
 		default:
 			panic("invalid type")
 		}
@@ -353,39 +405,33 @@ func (c *Compiler) compileIndexExpr(instrs *Instrs, f *semantic.IndexExpr) (Loca
 		return Location{}, err
 	}
 
-	if indexLoc.Type == LTRegister && indexLoc.Register == RegA {
-		// need to move it because mul needs it
-		instrs.movLocToReg(semantic.Size64, indexLoc, RegD)
-		indexLoc = regLocation(RegD)
-	}
+	c.registers.reserve(RegA)
 
 	baseOffset := Offset(f.Expr.Type.SubType.Size())
 	instrs.multiplyConstUnsigned(int64(baseOffset), indexLoc)
 
+	indexMultipliedLoc := c.registers.unreserve(RegA)
+
 	// result is in acc
-
 	// TODO: optimisation here for indices known at compile time
-	// need to move into memory so the next bit doesn't wipe it
-	offset := c.locals.Add(semantic.Size64)
-	instrs.movFromReg(semantic.Size64, RegA, offset)
 
-	loc, err := c.compileExpr(instrs, f.Expr)
+	targetLoc, err := c.compileExpr(instrs, f.Expr)
 	if err != nil {
 		return Location{}, err
 	}
 
-	switch loc.Type {
+	switch targetLoc.Type {
 	case LTOffset:
 		panic("need a new type of runtime offset?")
-		loc.Offset -= offset
-	case LTRegister:
-		panic("how is this possible?")
-		instrs.add(8, loc.Register, offsetLoc(offset))
+		instrs.sub(semantic.Size64, RegD, indexMultipliedLoc) // TODO completely wrong
+		//targetLoc.Offset -= offset
+	case LTRegisterValue:
+		panic("cannot index into register")
 	default:
 		panic("invalid location")
 	}
 
-	return loc, nil
+	return targetLoc, nil
 }
 
 func (c *Compiler) compileFieldExpr(instrs *Instrs, f *semantic.FieldExpr) (Location, error) {
@@ -394,20 +440,15 @@ func (c *Compiler) compileFieldExpr(instrs *Instrs, f *semantic.FieldExpr) (Loca
 		return Location{}, err
 	}
 
-	if loc.Type != LTOffset {
-		return Location{}, fmt.Errorf("cannot look up field name in register: %s", f.Expr)
-	}
-
 	offset := fieldNameOffset(f.Expr.Type, f.Field)
 
 	switch loc.Type {
 	case LTOffset:
 		loc.Offset -= offset
-	case LTRegister:
-		panic("invalid")
+	case LTRegisterAddr:
 		instrs.addN(8, loc.Register, int(offset))
 	default:
-		panic("invalid location")
+		panic("invalid location for field expr")
 	}
 
 	return loc, nil
@@ -518,7 +559,7 @@ func (c *Compiler) compileCompare(instrs *Instrs, e *semantic.CompareOpExpr) (Lo
 	instrs.addInstr("%s:", jump)
 
 	return Location{
-		Type:     LTRegister,
+		Type:     LTRegisterValue,
 		Register: RegR10,
 	}, nil
 }
@@ -527,9 +568,9 @@ func (c *Compiler) movToStack(instrs *Instrs, s semantic.Size, from Location) Of
 	switch from.Type {
 	case LTOffset:
 		return from.Offset
-	case LTRegister:
+	case LTRegisterValue:
 		offset := c.locals.Add(s)
-		instrs.movFromReg(s, from.Register, offset)
+		instrs.movFromRegToOffset(s, from.Register, offset)
 		return offset
 	default:
 		panic("unknown location type")
@@ -537,17 +578,18 @@ func (c *Compiler) movToStack(instrs *Instrs, s semantic.Size, from Location) Of
 }
 
 func (c *Compiler) compileNumeric(instrs *Instrs, n *semantic.NumericOpExpr) (Location, error) {
-	instrs.addComment("start numeric expr")
-
 	rightLoc, err := c.compileExpr(instrs, n.Right)
 	if err != nil {
 		return Location{}, err
 	}
 
+	defer c.freeLocation(rightLoc)
+
 	rightSize := n.Right.Type.Size()
 
 	// check pointer arith
 	if n.Left.Type.Kind == semantic.KindPointer {
+		panic("impl reserve")
 		instrs.movInt64ToReg(int64(n.Left.Type.SubType.Size()), RegDI)
 		instrs.multiplySigned(n.Left.Type.Size(), RegDI, rightLoc)
 
@@ -555,15 +597,19 @@ func (c *Compiler) compileNumeric(instrs *Instrs, n *semantic.NumericOpExpr) (Lo
 		rightSize = semantic.Size64
 	}
 
-	rightOffset := c.movToStack(instrs, rightSize, rightLoc)
-	rightLoc = offsetLoc(rightOffset)
+	//rightOffset := c.movToStack(instrs, rightSize, rightLoc) // TODO check this isn't needed
+	//rightLoc = offsetLoc(rightOffset)
 
 	leftLoc, err := c.compileExpr(instrs, n.Left)
 	if err != nil {
 		return Location{}, err
 	}
 
+	defer c.freeLocation(leftLoc)
+
 	const leftReg = RegA
+	c.registers.reserve(RegA)
+
 	instrs.movLocToReg(rightSize, leftLoc, leftReg)
 
 	// todo check right for pointer
@@ -579,6 +625,9 @@ func (c *Compiler) compileNumeric(instrs *Instrs, n *semantic.NumericOpExpr) (Lo
 		// todo handle usigned
 		instrs.multiplySigned(n.Left.Type.Size(), leftReg, rightLoc)
 	case semantic.NumOpDivide, semantic.NumOpMod:
+		c.registers.reserve(RegD) // need D for div instr
+		defer c.registers.free(RegD)
+
 		instrs.divideSigned(n.Left.Type.Size(), regLocation(leftReg), rightLoc) // todo: don't actually need to copy to reg for this
 
 		if n.Op == semantic.NumOpMod {
@@ -593,7 +642,7 @@ func (c *Compiler) compileNumeric(instrs *Instrs, n *semantic.NumericOpExpr) (Lo
 	instrs.addComment("end numeric expr")
 
 	return Location{
-		Type:     LTRegister,
+		Type:     LTRegisterValue,
 		Register: result,
 	}, nil
 }
@@ -691,7 +740,9 @@ func (c *Compiler) compileAddressOf(instrs *Instrs, e *semantic.Expr) (Location,
 		return Location{}, fmt.Errorf("address of %s is not offset", loc.Type)
 	}
 
-	instrs.addInstr("lea %s, [rbp-%d] ; addressOf", RawRAX, loc.Offset)
+	reg := c.registers.allocate()
+
+	instrs.addInstr("lea %s, [rbp-%d] ; addressOf", reg.Raw(semantic.Size64), loc.Offset)
 
 	//if addr.IsStack() {
 	//	instrs.addInstr("lea %s, [rbp-%d] ; addressOf", RegA.Raw(typ.Size()), addr.stack)
@@ -701,8 +752,8 @@ func (c *Compiler) compileAddressOf(instrs *Instrs, e *semantic.Expr) (Location,
 	//}
 
 	return Location{
-		Type:     LTRegister,
-		Register: RegA,
+		Type:     LTRegisterValue,
+		Register: reg,
 	}, nil
 }
 
@@ -716,31 +767,24 @@ func (c *Compiler) compileDeref(instrs *Instrs, e *semantic.Expr) (Location, err
 		return Location{}, err
 	}
 
-	return Location{
-		Type:    LTPointer,
-		Pointer: &loc,
-	}, nil
-
-	//if loc.Type != LTOffset {
-	//	return Location{}, fmt.Errorf("deref of %s is not offset", loc.Type)
-	//}
+	reg := c.registers.allocate()
 
 	// loc contains the address of the thing to be deref'd
-	//instrs.movLocToReg(e.Type.Size(), loc, RegA)
-	//
-	//// I know it's a pointer so we use full register
-	//instrs.movFromAddressToReg(RawRAX, RawRAX)
-	//
-	//return Location{
-	//	Type:     LTRegister,
-	//	Register: RegA,
-	//}, nil
+	instrs.movLocToReg(e.Type.Size(), loc, reg)
+
+	return Location{
+		Type:     LTRegisterAddr,
+		Register: reg,
+	}, nil
 }
 
 func (c *Compiler) movExprToOffset(instrs *Instrs, typ semantic.Type, loc Location, to Offset) error {
 	switch loc.Type {
-	case LTRegister:
-		instrs.movFromReg(typ.Size(), loc.Register, to)
+	case LTLiteral:
+		instrs.movLiteral(typ.Size(), loc.Literal, offsetLoc(to))
+		return nil
+	case LTRegisterValue:
+		instrs.movFromRegToOffset(typ.Size(), loc.Register, to)
 		return nil
 	case LTOffset:
 		left := typ.Size()
@@ -750,7 +794,7 @@ func (c *Compiler) movExprToOffset(instrs *Instrs, typ semantic.Type, loc Locati
 			thisMove := min(8, left)
 
 			instrs.movOffsetToReg(thisMove, from, RegA)
-			instrs.movFromReg(thisMove, RegA, to)
+			instrs.movFromRegToOffset(thisMove, RegA, to)
 
 			from += Offset(thisMove)
 			to += Offset(thisMove)
@@ -774,8 +818,19 @@ func (c *Compiler) compileCast(instrs *Instrs, cast *semantic.Cast) (Location, e
 		return loc, nil
 	}
 
-	instrs.movLocToReg(cast.To.Size(), loc, RegA)
-	return regLocation(RegA), nil
+	reg := c.registers.allocate()
+	instrs.movLocToReg(cast.To.Size(), loc, reg)
+	c.freeLocation(loc)
+
+	return regLocation(reg), nil
+}
+
+func (c *Compiler) freeLocation(loc Location) {
+	if loc.Type != LTRegisterValue && loc.Type != LTRegisterAddr {
+		return
+	}
+
+	c.registers.free(loc.Register)
 }
 
 func typeInstrSize(s semantic.Size) string {

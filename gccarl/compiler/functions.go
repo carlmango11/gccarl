@@ -4,20 +4,12 @@ import (
 	"github.com/carlmango11/gccarl/gccarl/semantic"
 )
 
-var assertRoutine = []Instr{
-	"assert:",
-	"\tpush rbp",
-	"\tmov rbp, rsp",
-	"\tmov rax, 9",
-	"\tsyscall",
-	"\tpop rbp",
-	"\tret",
-}
-
 func (c *Compiler) compileFuncDef(f *semantic.FuncDef) (*Instrs, error) {
 	c.locals = newStackVars()
 
 	funcInstrs := &Instrs{}
+	funcInstrs.addIndent()
+
 	funcInstrs.addInstr("push rbp")
 	funcInstrs.addInstr("mov rbp, rsp")
 
@@ -51,12 +43,12 @@ func (c *Compiler) handleParamsDef(instrs *Instrs, ps []semantic.Var) {
 		instrs.addComment("receive %s", p.Name)
 
 		offset := c.varOffset(p)
-		instrs.movFromReg(p.Type.Size(), paramReg[i], offset)
+		instrs.movFromRegToOffset(p.Type.Size(), paramReg[i], offset)
 	}
 }
 
-func (c *Compiler) functionCall(instrs *Instrs, fc *semantic.FuncCall) (Location, error) {
-	paramOffsets := make([]Offset, len(fc.Args))
+func (c *Compiler) compileFunctionCall(instrs *Instrs, fc *semantic.FuncCall) (Location, error) {
+	paramLocs := make([]Location, len(fc.Args))
 
 	for i, expr := range fc.Args {
 		loc, err := c.compileExpr(instrs, expr)
@@ -64,33 +56,19 @@ func (c *Compiler) functionCall(instrs *Instrs, fc *semantic.FuncCall) (Location
 			return Location{}, err
 		}
 
-		switch loc.Type {
-		case LTRegister:
-			offset := c.locals.Add(expr.Type.Size())
-			instrs.movFromReg(expr.Type.Size(), loc.Register, offset)
-
-			paramOffsets[i] = offset
-		case LTOffset:
-			paramOffsets[i] = loc.Offset
-		case LTLabel:
-			offset := c.locals.Add(8) // pointer
-			instrs.movLocToReg(8, loc, RegA)
-			instrs.movFromReg(8, RegA, offset)
-
-			paramOffsets[i] = offset
-		}
+		paramLocs[i] = loc
 	}
 
 	for i, expr := range fc.Args {
 		instrs.addComment("move arg %d for call to %s", i, fc.Func)
 
 		if expr.Type.Kind == semantic.KindArray {
-			instrs.addInstr("lea %s, [rbp-%d]", paramReg[i].Raw(8), paramOffsets[i])
+			instrs.addInstr("lea %s, [rbp-%d]", paramReg[i].Raw(8), paramLocs[i])
 			continue
 		}
 
 		size := fc.Args[i].Type.Size()
-		instrs.movOffsetToReg(size, paramOffsets[i], paramReg[i])
+		instrs.movLocToReg(size, paramLocs[i], paramReg[i])
 	}
 
 	instrs.addInstr("call %s", fc.Func)
@@ -105,7 +83,14 @@ func (c *Compiler) functionCall(instrs *Instrs, fc *semantic.FuncCall) (Location
 
 func regLocation(reg Register) Location {
 	return Location{
-		Type:     LTRegister,
+		Type:     LTRegisterValue,
 		Register: reg,
+	}
+}
+
+func literalLoc(literal int64) Location {
+	return Location{
+		Type:    LTLiteral,
+		Literal: literal,
 	}
 }

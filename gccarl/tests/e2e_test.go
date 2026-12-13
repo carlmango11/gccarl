@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"testing"
 
@@ -38,7 +39,7 @@ func TestPrograms(t *testing.T) {
 		}
 
 		specific := os.Getenv("TEST")
-		if specific != "" && name != "deref_struct.c" {
+		if specific != "" && name != specific {
 			continue
 		}
 
@@ -51,7 +52,8 @@ func TestPrograms(t *testing.T) {
 func runTest(t *testing.T, filename string) {
 	defer func() {
 		if r := recover(); r != nil {
-			t.Errorf("panic: %v", r)
+			t.Logf("panic: %v\n%s", r, debug.Stack())
+			t.Fatalf("panic: %v", r)
 		}
 	}()
 
@@ -169,7 +171,7 @@ func runTest(t *testing.T, filename string) {
 
 	if err := mu.Start(start, start+uint64(len(binary))); err != nil {
 		log.Printf("program: \n%v", string(c))
-		log.Fatalf("cannot start: %v", err)
+		t.Fatalf("cannot start: %v", err)
 	}
 }
 

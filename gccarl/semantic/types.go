@@ -2,6 +2,7 @@ package semantic
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -172,6 +173,22 @@ type Type struct {
 }
 
 func (t Type) String() string {
+	switch t.Kind {
+	case KindPrimitive:
+		switch t.Prim {
+		case PrimChar:
+			return "char"
+		case PrimBool:
+			return "bool"
+		case PrimUInt32:
+			return "unsigned int"
+		case PrimInt32:
+			return "int"
+		case PrimInt64:
+			return "long"
+		}
+	}
+
 	return fmt.Sprintf("[%v/%v]", t.Kind, t.Prim)
 }
 
@@ -314,6 +331,23 @@ const (
 	OpGTE
 )
 
+func (op CompareOp) String() string {
+	switch op {
+	case OpEquals:
+		return "=="
+	case OpNotEquals:
+		return "!="
+	case OpLessThan:
+		return "<"
+	case OpLTE:
+		return "<="
+	case OpGTE:
+		return ">="
+	default:
+		panic("unknown compare op")
+	}
+}
+
 type NumericOp int
 
 const (
@@ -325,6 +359,23 @@ const (
 	NumOpMod
 )
 
+func (op NumericOp) String() string {
+	switch op {
+	case NumOpAdd:
+		return "+"
+	case NumOpSub:
+		return "-"
+	case NumOpMultiply:
+		return "*"
+	case NumOpDivide:
+		return "/"
+	case NumOpMod:
+		return "%"
+	default:
+		panic("unknown numeric op")
+	}
+}
+
 type CompareOpExpr struct {
 	Left  *Expr
 	Op    CompareOp
@@ -335,6 +386,10 @@ type NumericOpExpr struct {
 	Left  *Expr
 	Op    NumericOp
 	Right *Expr
+}
+
+func (e NumericOpExpr) String() string {
+	return fmt.Sprintf("%s %s %s", e.Left, e.Op, e.Right)
 }
 
 type ListEntry struct {
@@ -371,7 +426,7 @@ type Expr struct {
 	FuncCall    *FuncCall
 	Field       *FieldExpr
 	Index       *IndexExpr
-	Literal     *Literal
+	Literal     *int64
 	AddressOf   *Expr
 	Var         *Var
 	Deref       *Expr
@@ -383,16 +438,7 @@ type Expr struct {
 func (e *Expr) ConstantValue() int64 {
 	switch {
 	case e.Literal != nil:
-		switch e.Type.Prim {
-		case PrimInt32:
-			return e.Literal.Int
-		case PrimInt64:
-			return e.Literal.Int
-		case PrimChar:
-			return int64(e.Literal.Char)
-		default:
-			panic("impl")
-		}
+		return *e.Literal
 	}
 
 	panic("not constant")
@@ -403,24 +449,34 @@ func (e *Expr) String() string {
 
 	switch {
 	case e.Assign != nil:
-		s.WriteString("assign")
+		s.WriteString(fmt.Sprintf("%s = %s", e.Assign.To, e.Assign.Expr))
 	case e.Deref != nil:
 		s.WriteString("*" + e.Deref.String())
 	case e.Numeric != nil:
-		s.WriteString("numeric")
+		s.WriteString(e.Numeric.String())
 	case e.FuncCall != nil:
 		s.WriteString("funcCall")
 	case e.Cast != nil:
-		s.WriteString("cast")
+		s.WriteString(fmt.Sprintf("%v(%v)", e.Cast.To, e.Cast.Expr))
 	case e.Literal != nil:
-		s.WriteString("literal")
+		if e.Type.Prim == PrimChar {
+			s.WriteString(fmt.Sprintf("'%s'", rune(*e.Literal)))
+		} else {
+			s.WriteString(strconv.FormatInt(*e.Literal, 10))
+		}
 	case e.Var != nil:
 		s.WriteString(e.Var.String())
 	case e.Index != nil:
 		s.WriteString("index")
+	case e.AddressOf != nil:
+		s.WriteString(fmt.Sprintf("&%s", e.AddressOf))
 	case e.Field != nil:
 		f := e.Field.Expr.String() + "."
 		s.WriteString(fmt.Sprintf("%v%v", f, e.Field.Field))
+	case e.Compare != nil:
+		s.WriteString(fmt.Sprintf("%v %v %v", e.Compare.Left, e.Compare.Op, e.Compare.Right))
+	case e.StringID != 0:
+		s.WriteString(fmt.Sprintf(`"%d"`, e.StringID))
 	default:
 		s.WriteString(fmt.Sprintf("unlisted %v", e.Type))
 	}
@@ -448,11 +504,6 @@ type IndexedVar struct {
 type Cast struct {
 	To   Type
 	Expr *Expr
-}
-
-type Literal struct {
-	Int  int64
-	Char byte
 }
 
 type FuncCall struct {

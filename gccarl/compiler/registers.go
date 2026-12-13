@@ -18,6 +18,15 @@ const (
 	RegR10
 )
 
+var allRegisters = []Register{
+	RegA,
+	RegB,
+	RegD,
+	RegDI,
+	RegSI,
+	RegR10,
+}
+
 func (r Register) Raw(s semantic.Size) RawReg {
 	raw, ok := sizedReg[r][s]
 	if !ok {
@@ -37,17 +46,20 @@ const (
 	RawESI   RawReg = "esi"
 	RawEDX   RawReg = "edx"
 	RawR10D  RawReg = "r10d"
-	RawRAX   RawReg = "rax"
-	RawRBX   RawReg = "rbx"
-	RawRDI   RawReg = "rdi"
-	RawRSI   RawReg = "rsi"
-	RawRDX   RawReg = "rdx"
-	RawR10   RawReg = "r10"
-	RawAL    RawReg = "al"
-	RawDIL   RawReg = "dil"
-	RawSIL   RawReg = "sil"
-	RawDL    RawReg = "dl"
-	RawR10B  RawReg = "r10b"
+
+	RawRAX RawReg = "rax"
+	RawRBX RawReg = "rbx"
+	RawRDI RawReg = "rdi"
+	RawRSI RawReg = "rsi"
+	RawRDX RawReg = "rdx"
+	RawR10 RawReg = "r10"
+
+	RawAL   RawReg = "al"
+	RawBL   RawReg = "bl"
+	RawDIL  RawReg = "dil"
+	RawSIL  RawReg = "sil"
+	RawDL   RawReg = "dl"
+	RawR10B RawReg = "r10b"
 )
 
 var paramReg = []Register{
@@ -61,6 +73,7 @@ var sizedReg = map[Register]map[semantic.Size]RawReg{
 		8: RawRAX,
 	},
 	RegB: {
+		1: RawBL,
 		4: RawEBX,
 		8: RawRBX,
 	},
