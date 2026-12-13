@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"fmt"
+	"log"
 	"strings"
 
 	"github.com/carlmango11/gccarl/gccarl/semantic"
@@ -30,6 +31,9 @@ type Compiler struct {
 	globals   map[semantic.VarID]Offset // TODO relative offset?
 	locals    *StackVars
 	registers *Registers
+
+	breakLabel    string
+	continueLabel string
 }
 
 func New() *Compiler {
@@ -114,6 +118,18 @@ func addBuiltInRoutines(i *Instrs) {
 	i.addInstr("syscall")
 	i.addInstr("pop rbp")
 	i.addInstr("ret")
+
+	i.addInstr("do_syscall:")
+	i.addInstr("push rbp")
+	i.addInstr("mov rbp, rsp")
+	i.addInstr("mov rax, rdi")
+	i.addInstr("mov rdi, rsi")
+	i.addInstr("mov rsi, rdx")
+	i.addInstr("mov rdx, r10")
+	i.addInstr("syscall")
+	i.addInstr("mov rsp, rbp")
+	i.addInstr("pop rbp")
+	i.addInstr("ret")
 }
 
 func (c *Compiler) addDataSection(prog *semantic.Program, full *Instrs) {
@@ -136,6 +152,8 @@ func (c *Compiler) compileStatement(instrs *Instrs, s *semantic.Statement) error
 	instrs.addIndent()
 	defer instrs.removeIndent()
 
+	log.Printf("statement: %v", s.String())
+
 	var loc *Location
 	var err error
 
@@ -145,6 +163,20 @@ func (c *Compiler) compileStatement(instrs *Instrs, s *semantic.Statement) error
 	case s.Expr != nil:
 		loc, err = c.compileExpr(instrs, s.Expr)
 		return err
+	case s.Continue:
+		if c.continueLabel == "" {
+			return fmt.Errorf("cannot continue, no loop")
+		}
+
+		instrs.addInstr("jmp %s", c.continueLabel)
+		return nil
+	case s.Break:
+		if c.breakLabel == "" {
+			return fmt.Errorf("cannot break, no loop")
+		}
+
+		instrs.addInstr("jmp %s", c.breakLabel)
+		return nil
 	case s.Return != nil:
 		return c.compileReturn(instrs, s.Return.Expr)
 	case s.DeclareInit != nil:
@@ -264,8 +296,8 @@ func (c *Compiler) compileAssign(instrs *Instrs, to, e *semantic.Expr) (*Locatio
 
 	defer c.freeLocation(toLoc)
 
-	if toLoc.Type != LTOffset {
-		panicf("cannot write to %v", toLoc.Type)
+	if !toLoc.IsMemory() {
+		panicf("cannot write to %v: %s", toLoc.Type, to)
 	}
 
 	err = c.compileExprCopyToLoc(instrs, toLoc, e)
@@ -319,6 +351,7 @@ func (c *Compiler) movLocToLoc(instrs *Instrs, s semantic.Size, to, from *Locati
 
 func (c *Compiler) compileExpr(instrs *Instrs, e *semantic.Expr) (*Location, error) {
 	instrs.addComment("COMPILE expr: %v", e.String())
+	log.Printf("expr > %v", e)
 
 	instrs.addIndent()
 	defer instrs.removeIndent()
@@ -342,7 +375,7 @@ func (c *Compiler) compileExpr(instrs *Instrs, e *semantic.Expr) (*Location, err
 
 	case e.Literal != nil:
 		switch e.Type.Kind {
-		case semantic.KindPrimitive:
+		case semantic.KindPrimitive, semantic.KindPointer:
 			return literalLoc(*e.Literal), nil
 		default:
 			panic("invalid type")
@@ -524,6 +557,7 @@ func (c *Compiler) compileCompare(instrs *Instrs, e *semantic.CompareOpExpr) (*L
 
 	instrs.cmp(e.Left.Type.Size(), leftRegLoc.Register, rightLoc)
 	c.freeLocation(rightLoc)
+	c.freeLocation(leftRegLoc)
 
 	compareLoc := c.registers.allocate()
 	instrs.movLiteral(e.Left.Type.Size(), 1, compareLoc)
@@ -653,6 +687,11 @@ func (c *Compiler) compileLoop(instrs *Instrs, w *semantic.Loop) error {
 	}
 
 	repeat := c.newLabel("repeat")
+	skip := c.newLabel("skip")
+	continueLabel := c.newLabel("continue")
+	c.breakLabel = skip
+	c.continueLabel = continueLabel
+
 	instrs.addInstr("%v:", repeat)
 
 	loc, err := c.compileExpr(instrs, w.Condition)
@@ -667,17 +706,17 @@ func (c *Compiler) compileLoop(instrs *Instrs, w *semantic.Loop) error {
 	defer c.freeLocation(compareLoc)
 
 	instrs.movLocToReg(w.Condition.Type.Size(), loc, condLoc.Register)
-	instrs.movInt64ToReg(1, compareLoc.Register)
+	instrs.movInt64ToReg(0, compareLoc.Register)
 	instrs.cmp(w.Condition.Type.Size(), condLoc.Register, compareLoc)
 
-	skip := c.newLabel("skip")
-	instrs.addInstr("jne %s", skip)
+	instrs.addInstr("je %s", skip)
 
 	err = c.compileStatement(instrs, w.Body)
 	if err != nil {
 		return err
 	}
 
+	instrs.addInstr("%s:", continueLabel)
 	if w.Action != nil {
 		instrs.addComment("finished body; do action")
 
@@ -693,6 +732,10 @@ func (c *Compiler) compileLoop(instrs *Instrs, w *semantic.Loop) error {
 	instrs.addInstr("jmp %s", repeat)
 
 	instrs.addInstr("%v:", skip)
+
+	c.breakLabel = ""
+	c.continueLabel = ""
+
 	return nil
 }
 
@@ -746,20 +789,14 @@ func (c *Compiler) compileAddressOf(instrs *Instrs, e *semantic.Expr) (*Location
 		return nil, err
 	}
 
-	if loc.Type != LTOffset {
-		return nil, fmt.Errorf("address of %s is not offset", loc.Type)
+	if !loc.IsMemory() {
+		return nil, fmt.Errorf("address of %s is not in memory", loc.Type)
 	}
 
 	regLoc := c.registers.allocate()
+	instrs.lea(loc, regLoc.Register)
 
-	instrs.addInstr("lea %s, [rbp-%d] ; addressOf", regLoc.Register.Raw(semantic.Size64), loc.Offset)
-
-	//if addr.IsStack() {
-	//	instrs.addInstr("lea %s, [rbp-%d] ; addressOf", RegA.Raw(typ.Size()), addr.stack)
-	//} else {
-	//	panic("impl")
-	//	//instrs.addInstr("lea %s, [rel %s] ; addressOf", RegA.Raw(typ.Size()), addr.label)
-	//}
+	c.freeLocation(loc)
 
 	return &Location{
 		Type:     LTRegisterValue,

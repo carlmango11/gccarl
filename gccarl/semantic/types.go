@@ -305,6 +305,14 @@ func (s Statement) String() string {
 		sb.WriteString(s.If.String())
 	case s.Return != nil:
 		sb.WriteString(s.Return.String())
+	case s.Loop != nil:
+		sb.WriteString(fmt.Sprintf("loop(%v; %v; %v)", s.Loop.Init, s.Loop.Condition, s.Loop.Action))
+	case s.Break:
+		sb.WriteString("break")
+	case s.Continue:
+		sb.WriteString("continue")
+	case s.Compound != nil:
+		sb.WriteString("compound")
 	}
 
 	return sb.String()

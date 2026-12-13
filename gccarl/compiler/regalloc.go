@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"log"
+	"strings"
 
 	"github.com/carlmango11/gccarl/gccarl/semantic"
 )
@@ -37,7 +38,6 @@ func newRegisters() *Registers {
 func (r *Registers) allocate() *Location {
 	loc, ok := r.tryAllocate()
 	if ok {
-		log.Printf("allocated %v", loc.Register)
 		return loc
 	}
 
@@ -56,6 +56,7 @@ func (r *Registers) tryAllocate() (*Location, bool) {
 		r.reg[reg].status = RegStatusUsed
 		r.reg[reg].user = loc
 
+		log.Printf("allocated %v; %s", loc.Register, r.stateString())
 		return loc, true
 	}
 
@@ -69,6 +70,7 @@ func (r *Registers) reserve(instrs *Instrs, want Register) {
 	}
 
 	if state.status == RegStatusFree {
+		log.Printf("reserved %v; %v", want, r.stateString())
 		state.status = RegStatusReserved
 		return
 	}
@@ -97,10 +99,10 @@ func (r *Registers) free(x Register) {
 		panic("register not found")
 	}
 
-	log.Printf("freed %v", x)
-
 	regState.status = RegStatusFree
 	regState.user = nil
+
+	log.Printf("freed %v: %v", x, r.stateString())
 }
 
 // demotes register from being reserved to just being in use and gives a tracking Location
@@ -111,7 +113,7 @@ func (r *Registers) unreserve(a Register) *Location {
 	newLoc := regLocation(a)
 	r.reg[a].user = newLoc
 
-	log.Printf("unreserved %v, swapped to %v", a, newLoc.Register)
+	log.Printf("unreserved %v, swapped to %v; %s", a, newLoc.Register, r.stateString())
 
 	return newLoc
 }
@@ -120,4 +122,19 @@ func (r *Registers) unreserve(a Register) *Location {
 func (r *Registers) unreserveAndFree(a Register) {
 	newLoc := r.unreserve(a)
 	r.free(newLoc.Register)
+}
+
+func (r *Registers) stateString() string {
+	return "free: " + r.listStatus(RegStatusFree) + "  reserved: " + r.listStatus(RegStatusReserved) + " used: " + r.listStatus(RegStatusUsed)
+}
+
+func (r *Registers) listStatus(s registerStatus) string {
+	var list []string
+	for _, reg := range allRegisters {
+		if r.reg[reg].status == s {
+			list = append(list, string(reg))
+		}
+	}
+
+	return "[" + strings.Join(list, ", ") + "]"
 }

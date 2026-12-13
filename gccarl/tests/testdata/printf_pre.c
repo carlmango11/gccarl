@@ -1,9 +1,8 @@
 #define va_start(ap, last) ((ap) = (((char *)&(last)) + sizeof(last)))
-#define va_end(ap) ((void)0)
 
 typedef char * va_list;
 
-int write(int fd, char msg[], int len) {
+void write(int fd, char msg[], int len) {
     do_syscall(1, 1, msg, len);
 }
 
@@ -63,7 +62,6 @@ void my_printf(const char * format, ...) {
       put_char('%');
       break;
     case '\0':
-      va_end(args);
       return;
     default:
       put_char('%');
@@ -72,8 +70,7 @@ void my_printf(const char * format, ...) {
     }
     format++;
   }
-  va_end(args);
 }
-int main(void) {
+int main() {
   my_printf("Hello %s\n", "world");
 }

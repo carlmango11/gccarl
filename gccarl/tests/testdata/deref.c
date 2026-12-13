@@ -4,4 +4,8 @@ int main() {
     c = *p;
 
     assert('Y', c);
+
+    *p = 'E';
+
+    assert('E', *p);
 }

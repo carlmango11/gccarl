@@ -1,10 +1,12 @@
 void main() {
-    int res = 0;
-    res++;
+    int res = 4;
+    int ret = res++;
 
-    assert(1, res);
+    assert(5, res);
+    assert(4, ret);
 
-    res--;
+    ret = res--;
 
-    assert(0, res);
+    assert(4, res);
+    assert(5, ret);
 }

@@ -2,11 +2,13 @@ package compiler
 
 import (
 	"fmt"
+	"log"
 
 	"github.com/carlmango11/gccarl/gccarl/semantic"
 )
 
 func (c *Compiler) compileFuncDef(f *semantic.FuncDef) (*Instrs, error) {
+	log.Printf("=== compiling function: %s", f.Name)
 	c.locals = newStackVars()
 
 	funcInstrs := &Instrs{}
@@ -76,17 +78,17 @@ func (c *Compiler) compileFunctionCall(instrs *Instrs, fc *semantic.FuncCall) (*
 	for i, expr := range fc.Args {
 		instrs.addComment("move arg %d for call to %s", i, fc.Func)
 
+		c.registers.reserve(instrs, paramReg[i])
+
 		if expr.Type.Kind == semantic.KindArray {
 			instrs.lea(paramLocs[i], paramReg[i])
-			continue
+		} else {
+			size := fc.Args[i].Type.Size()
+			instrs.movLocToReg(size, paramLocs[i], paramReg[i])
 		}
 
-		size := fc.Args[i].Type.Size()
-
-		c.registers.reserve(instrs, paramReg[i])
-		defer c.registers.free(paramReg[i])
-
-		instrs.movLocToReg(size, paramLocs[i], paramReg[i])
+		c.registers.free(paramReg[i])
+		c.freeLocation(paramLocs[i])
 	}
 
 	instrs.addInstr("call %s", fc.Func)

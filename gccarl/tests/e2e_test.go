@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"log"
@@ -110,6 +111,8 @@ func runTest(t *testing.T, filename string) {
 		log.Fatalf("cannot set stack pointer: %v", err)
 	}
 
+	var buf bytes.Buffer
+
 	err = mu.MemWrite(start, binary)
 	if err != nil {
 		log.Fatalf("cannot write: %v", err)
@@ -120,39 +123,40 @@ func runTest(t *testing.T, filename string) {
 		if err != nil {
 			log.Fatalf("cannot read syscall number: %v", err)
 		}
-		if number != 9 {
-			return
-		}
 
-		expected, err := mu.RegRead(uc.X86_REG_RDI)
+		rdi, err := mu.RegRead(uc.X86_REG_RDI)
 		if err != nil {
-			log.Fatalf("cannot read syscall number: %v", err)
+			log.Fatalf("cannot read reg: %v", err)
 		}
 
-		actual, err := mu.RegRead(uc.X86_REG_RSI)
+		rsi, err := mu.RegRead(uc.X86_REG_RSI)
 		if err != nil {
-			log.Fatalf("cannot read syscall number: %v", err)
+			log.Fatalf("cannot read reg: %v", err)
 		}
 
-		assert.Equal(t, expected, actual)
+		rd, err := mu.RegRead(uc.X86_REG_RDX)
+		if err != nil {
+			log.Fatalf("cannot read reg: %v", err)
+		}
+
+		switch number {
+		case 1:
+			if rdi == 1 { // stdout
+				out, err := mu.MemRead(rsi, rd)
+				if err != nil {
+					log.Fatalf("cannot read mem: %v", err)
+				}
+
+				buf.Write(out)
+			}
+		case 9:
+			assert.Equal(t, rdi, rsi)
+		}
+
 	}, 1, 0, uc.X86_INS_SYSCALL)
 	if err != nil {
 		log.Fatalf("cannot hook syscall: %v", err)
 	}
-
-	//_, err = mu.HookAdd(uc.HOOK_CODE, func(mu uc.Unicorn, addr uint64, size uint32) {
-	//	code, err := mu.MemRead(addr, uint64(size))
-	//	if err != nil {
-	//		log.Fatalf("cannot read instruction at %#x: %v", addr, err)
-	//	}
-	//	rax, _ := mu.RegRead(uc.X86_REG_RAX)
-	//	rsp, _ := mu.RegRead(uc.X86_REG_RSP)
-	//	rbp, _ := mu.RegRead(uc.X86_REG_RBP)
-	//	log.Printf("RIP=%#x bytes=% x RAX=%#x RSP=%#x RBP=%#x", addr, code, rax, rsp, rbp)
-	//}, 1, 0)
-	//if err != nil {
-	//	log.Fatalf("cannot hook instruction trace: %v", err)
-	//}
 
 	_, err = mu.HookAdd(uc.HOOK_MEM_INVALID,
 		func(mu uc.Unicorn, access int, addr uint64, size int, value int64) bool {
@@ -173,6 +177,8 @@ func runTest(t *testing.T, filename string) {
 		log.Printf("program: \n%v", string(c))
 		t.Fatalf("cannot start: %v", err)
 	}
+
+	t.Logf(">> output:\n%v", buf.String())
 }
 
 func outputPreprocessed(filename string) {
